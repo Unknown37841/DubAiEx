@@ -819,9 +819,8 @@ copyCaptionsBtn.addEventListener('click', async () => {
 });
 
 chrome.runtime.sendMessage({ type: 'GET_STATUS' }, (res) => {
-  if (res) {
-    updateUI(res.state, res.error, res.startedAt, res.captions, res.notice, res.activeKeyIndex);
-  }
+  if (chrome.runtime.lastError || !res) return;
+  updateUI(res.state, res.error, res.startedAt, res.captions, res.notice, res.activeKeyIndex);
 });
 
 chrome.runtime.onMessage.addListener((msg) => {

@@ -3,17 +3,55 @@ let lastError = '';
 let lastNotice = '';
 let sessionStartedAt = null;
 let activeKeyIndex = 0;
+let activeTabId = null;
 let captionChunks = [];
 
 const MAX_CAPTION_CHUNKS = 30;
+const SESSION_KEY = 'dubaiex_session_state';
 
-async function ensureOffscreenDocument() {
+function saveSessionState() {
+  if (!chrome.storage?.session) return;
+  chrome.storage.session
+    .set({
+      [SESSION_KEY]: {
+        state: currentState,
+        error: lastError,
+        notice: lastNotice,
+        startedAt: sessionStartedAt,
+        activeKeyIndex,
+        tabId: activeTabId,
+        captions: captionChunks,
+      },
+    })
+    .catch(() => {});
+}
+
+async function hydrateSessionState() {
+  if (!chrome.storage?.session) return;
+  try {
+    const res = await chrome.storage.session.get(SESSION_KEY);
+    const saved = res?.[SESSION_KEY];
+    if (!saved) return;
+    currentState = saved.state || 'idle';
+    lastError = saved.error || '';
+    lastNotice = saved.notice || '';
+    sessionStartedAt = saved.startedAt || null;
+    activeKeyIndex = saved.activeKeyIndex ?? 0;
+    activeTabId = saved.tabId ?? null;
+    captionChunks = Array.isArray(saved.captions) ? saved.captions : [];
+  } catch {}
+}
+
+async function hasOffscreenDocument() {
   const existingContexts = await chrome.runtime.getContexts({
     contextTypes: ['OFFSCREEN_DOCUMENT'],
     documentUrls: [chrome.runtime.getURL('offscreen.html')],
   });
+  return existingContexts.length > 0;
+}
 
-  if (existingContexts.length > 0) {
+async function ensureOffscreenDocument() {
+  if (await hasOffscreenDocument()) {
     return;
   }
 
@@ -22,6 +60,55 @@ async function ensureOffscreenDocument() {
     reasons: ['USER_MEDIA', 'AUDIO_PLAYBACK'],
     justification: 'Capture tab audio and stream live dubbed audio from Gemini Live Translate.',
   });
+}
+
+function queryOffscreenState(timeoutMs = 350) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(null);
+      }
+    }, timeoutMs);
+
+    chrome.runtime.sendMessage({ type: 'OFFSCREEN_GET_STATE' }, (res) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (chrome.runtime.lastError || !res) {
+        resolve(null);
+      } else {
+        resolve(res);
+      }
+    });
+  });
+}
+
+async function stopAndCloseOffscreen() {
+  if (!(await hasOffscreenDocument())) return;
+
+  await new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve();
+      }
+    }, 350);
+
+    chrome.runtime.sendMessage({ type: 'OFFSCREEN_STOP' }, () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void chrome.runtime.lastError;
+      resolve();
+    });
+  });
+
+  try {
+    await chrome.offscreen.closeDocument();
+  } catch {}
 }
 
 function updateActionBadge(state) {
@@ -64,21 +151,79 @@ function setStatus(state, error = '') {
   if (state === 'idle' || state === 'error') {
     lastNotice = '';
   }
+  if (state === 'idle') {
+    activeTabId = null;
+  }
   updateActionBadge(state);
+  saveSessionState();
   broadcastStatus();
 }
 
-chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (msg.type === 'GET_STATUS') {
-    sendResponse({
-      state: currentState,
-      error: lastError,
-      notice: lastNotice,
-      startedAt: sessionStartedAt,
-      captions: captionChunks,
-      activeKeyIndex,
+// Re-sync badge when service worker wakes up
+(async () => {
+  await hydrateSessionState();
+  if (await hasOffscreenDocument()) {
+    const live = await queryOffscreenState();
+    if (live && live.state) {
+      currentState = live.state;
+      lastError = live.error || '';
+      sessionStartedAt = live.startedAt || sessionStartedAt;
+      activeKeyIndex = live.activeKeyIndex ?? activeKeyIndex;
+      updateActionBadge(currentState);
+      saveSessionState();
+    }
+  } else if (currentState === 'live' || currentState === 'connecting') {
+    setStatus('idle');
+  } else {
+    updateActionBadge(currentState);
+  }
+})();
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (activeTabId !== null && tabId === activeTabId) {
+    activeTabId = null;
+    captionChunks = [];
+    lastNotice = '';
+    stopAndCloseOffscreen().finally(() => {
+      setStatus('idle');
     });
-    return false;
+  }
+});
+
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg.type === 'GET_STATUS') {
+    (async () => {
+      await hydrateSessionState();
+      const hasDoc = await hasOffscreenDocument();
+
+      if (hasDoc) {
+        const live = await queryOffscreenState();
+        if (live && live.state) {
+          currentState = live.state;
+          lastError = live.error || '';
+          sessionStartedAt = live.startedAt || sessionStartedAt;
+          activeKeyIndex = live.activeKeyIndex ?? activeKeyIndex;
+          updateActionBadge(currentState);
+          saveSessionState();
+        }
+      } else if (currentState === 'live' || currentState === 'connecting') {
+        currentState = 'idle';
+        sessionStartedAt = null;
+        activeTabId = null;
+        updateActionBadge('idle');
+        saveSessionState();
+      }
+
+      sendResponse({
+        state: currentState,
+        error: lastError,
+        notice: lastNotice,
+        startedAt: sessionStartedAt,
+        captions: captionChunks,
+        activeKeyIndex,
+      });
+    })();
+    return true;
   }
 
   if (msg.type === 'OFFSCREEN_STATUS') {
@@ -90,6 +235,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     activeKeyIndex = msg.activeKeyIndex ?? 0;
     lastNotice = msg.notice || '';
     chrome.storage.local.set({ activeKeyIndex }).catch(() => {});
+    saveSessionState();
     broadcastStatus();
     return false;
   }
@@ -100,6 +246,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (captionChunks.length > MAX_CAPTION_CHUNKS) {
         captionChunks = captionChunks.slice(-MAX_CAPTION_CHUNKS);
       }
+      saveSessionState();
       chrome.runtime.sendMessage({ type: 'CAPTIONS_UPDATE', captions: captionChunks }).catch(() => {});
     }
     return false;
@@ -112,10 +259,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sessionStartedAt = null;
         lastNotice = '';
         activeKeyIndex = msg.config?.activeKeyIndex ?? 0;
+        activeTabId = msg.tabId;
         setStatus('connecting');
-        const streamId = await chrome.tabCapture.getMediaStreamId({
-          targetTabId: msg.tabId,
-        });
+
+        // Always clean up any existing offscreen document / active stream first
+        await stopAndCloseOffscreen();
+
+        let streamId;
+        try {
+          streamId = await chrome.tabCapture.getMediaStreamId({
+            targetTabId: msg.tabId,
+          });
+        } catch (firstErr) {
+          // Wait briefly in case Chrome is still releasing the prior stream, then retry once
+          await new Promise((r) => setTimeout(r, 180));
+          await stopAndCloseOffscreen();
+          streamId = await chrome.tabCapture.getMediaStreamId({
+            targetTabId: msg.tabId,
+          });
+        }
 
         await ensureOffscreenDocument();
 
@@ -125,6 +287,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           config: msg.config,
         });
       } catch (err) {
+        activeTabId = null;
         setStatus('error', err.message || 'Failed to capture tab audio.');
       }
     })();
@@ -132,11 +295,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'STOP_DUBBING') {
-    captionChunks = [];
-    lastNotice = '';
-    chrome.runtime.sendMessage({ type: 'OFFSCREEN_STOP' }).catch(() => {});
-    setStatus('idle');
-    return false;
+    (async () => {
+      captionChunks = [];
+      lastNotice = '';
+      activeTabId = null;
+      await stopAndCloseOffscreen();
+      setStatus('idle');
+      sendResponse({ ok: true });
+    })();
+    return true;
   }
 
   if (msg.type === 'UPDATE_MIXER') {

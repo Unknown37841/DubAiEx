@@ -48,7 +48,7 @@ Most live dubbing extensions lock you behind strict 30–45 minute limits or rou
 
 ### Step 1: Download DubAiEx
 1. Go to the [**Latest Release**](https://github.com/Unknown37841/DubAiEx/releases/latest) page.
-2. Download **`DubAiEx-v1.2.0.zip`**.
+2. Download **`DubAiEx-v1.2.1.zip`**.
 3. **Extract (Unzip)** the archive into a permanent folder on your computer (for example: `Documents/DubAiEx`).  
    > ⚠️ **Important:** Do not delete this folder after installing — your browser reads the extension directly from it.
 
@@ -136,7 +136,7 @@ Most live dubbing extensions lock you behind strict 30–45 minute limits or rou
 
 #### مرحله ۱: دانلود فایل اکستنشن
 1. وارد بخش [**Latest Release**](https://github.com/Unknown37841/DubAiEx/releases/latest) همین صفحه شو.
-2. فایل **`DubAiEx-v1.2.0.zip`** را دانلود کن.
+2. فایل **`DubAiEx-v1.2.1.zip`** را دانلود کن.
 3. فایل زیپ را از حالت فشرده خارج (Extract) کن و در یک پوشه‌ی ثابت (مثلاً `Documents/DubAiEx`) نگه دار (بعد از نصب این پوشه را پاک نکن).
 
 #### مرحله ۲: نصب در مرورگر دلخواه

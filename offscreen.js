@@ -27,6 +27,9 @@ let sourceNode = null;
 
 let isRunning = false;
 let setupComplete = false;
+let offscreenState = 'idle';
+let offscreenError = '';
+let offscreenStartedAt = null;
 let activeConfig = null;
 let sessionResumptionHandle = null;
 let reconnectTimer = null;
@@ -55,6 +58,13 @@ let scheduledSources = [];
 let playbackGeneration = 0;
 
 function reportStatus(state, error = '') {
+  offscreenState = state;
+  offscreenError = error;
+  if (state === 'live' && !offscreenStartedAt) {
+    offscreenStartedAt = Date.now();
+  } else if (state !== 'live') {
+    offscreenStartedAt = null;
+  }
   chrome.runtime.sendMessage({ type: 'OFFSCREEN_STATUS', state, error }).catch(() => {});
 }
 
@@ -612,6 +622,9 @@ function cleanup() {
 async function startDubbing(streamId, config) {
   cleanup();
   isRunning = true;
+  offscreenState = 'connecting';
+  offscreenError = '';
+  offscreenStartedAt = null;
   failedKeyCountInCycle = 0;
   activeConfig = {
     ...config,
@@ -698,12 +711,24 @@ async function startDubbing(streamId, config) {
   }
 }
 
-chrome.runtime.onMessage.addListener((msg) => {
-  if (msg.type === 'OFFSCREEN_START') {
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg.type === 'OFFSCREEN_GET_STATE') {
+    sendResponse({
+      state: isRunning ? offscreenState : offscreenState === 'error' ? 'error' : 'idle',
+      error: offscreenError,
+      startedAt: offscreenStartedAt,
+      activeKeyIndex: activeConfig?.activeKeyIndex ?? 0,
+    });
+    return false;
+  } else if (msg.type === 'OFFSCREEN_START') {
     startDubbing(msg.streamId, msg.config);
   } else if (msg.type === 'OFFSCREEN_STOP') {
     cleanup();
-    reportStatus('idle');
+    offscreenState = 'idle';
+    offscreenError = '';
+    offscreenStartedAt = null;
+    sendResponse({ ok: true });
+    return false;
   } else if (msg.type === 'OFFSCREEN_MIXER') {
     if (typeof msg.origVolume === 'number') baseOrigVolume = msg.origVolume;
     if (typeof msg.dubVolume === 'number') dubVolume = msg.dubVolume;
