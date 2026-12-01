@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DubAiEx</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <img src="icons/icon32.png" alt="DubAiEx" class="brand-icon" />
+        <div class="brand-text">
+          <h1>DubAiEx</h1>
+          <span class="subtitle" data-i18n="subtitle">Live Video Dubbing</span>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <select id="uiLangSelect" class="lang-mini" title="UI Language" aria-label="UI Language">
+          <option value="en">EN</option>
+          <option value="fa">FA</option>
+          <option value="ar">AR</option>
+          <option value="tr">TR</option>
+          <option value="es">ES</option>
+          <option value="fr">FR</option>
+          <option value="de">DE</option>
+          <option value="ru">RU</option>
+        </select>
+        <button type="button" id="donateBtn" class="donate-icon-btn" title="Support DubAiEx (Donate)" aria-label="Donate">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>
+          </svg>
+        </button>
+        <div class="status-pill" id="statusPill">
+          <span class="dot" id="statusDot"></span>
+          <span id="statusText">Ready</span>
+          <span id="timerText" class="timer hidden">00:00</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Multi-API Key Card -->
+    <section class="card api-card" id="apiCard">
+      <div class="api-compact hidden" id="apiCompact">
+        <div class="api-compact-left">
+          <span class="check-badge">✓</span>
+          <span id="apiSummaryText">1 API Key saved</span>
+        </div>
+        <button type="button" id="editKeysBtn" class="text-btn" data-i18n="manageKeys">Manage Keys</button>
+      </div>
+
+      <div class="api-expanded" id="apiExpanded">
+        <div class="card-header">
+          <label for="apiKeyInput" data-i18n="keysTitle">Google AI Studio Keys</label>
+          <div class="header-links">
+            <button type="button" id="getKeyBtn" class="link-btn" data-i18n="getApiKey" title="Get a free Gemini API key from Google AI Studio">
+              Get API Key ↗
+            </button>
+            <button type="button" id="doneKeysBtn" class="text-btn hidden" data-i18n="done">Done</button>
+          </div>
+        </div>
+
+        <div class="input-row">
+          <input type="password" id="apiKeyInput" placeholder="Paste AIzaSy... key (or multiple)" data-i18n-placeholder="keyPlaceholder" autocomplete="off" spellcheck="false" />
+          <button type="button" id="toggleKeyVisBtn" class="icon-btn" title="Show/Hide" aria-label="Show or hide key">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+          </button>
+          <button type="button" id="addKeyBtn" class="mini-btn" data-i18n="addKey">+ Add</button>
+        </div>
+
+        <div id="keyList" class="key-list"></div>
+        <p class="hint" data-i18n="keysHint">Add multiple keys to auto-switch seamlessly when one hits a rate limit.</p>
+      </div>
+    </section>
+
+    <!-- Language & Voice Card -->
+    <section class="card">
+      <div class="grid-2">
+        <div class="field">
+          <label for="targetLang" data-i18n="translateTo">Translate To</label>
+          <select id="targetLang">
+            <option value="fa">🇮🇷 Persian (فارسی)</option>
+            <option value="en">🇺🇸 English</option>
+            <option value="ar">🇸🇦 Arabic (العربية)</option>
+            <option value="tr">🇹🇷 Turkish (Türkçe)</option>
+            <option value="de">🇩🇪 German (Deutsch)</option>
+            <option value="fr">🇫🇷 French (Français)</option>
+            <option value="es">🇪🇸 Spanish (Español)</option>
+            <option value="it">🇮🇹 Italian (Italiano)</option>
+            <option value="pt-BR">🇧🇷 Portuguese (Português)</option>
+            <option value="ru">🇷🇺 Russian (Русский)</option>
+            <option value="uk">🇺🇦 Ukrainian (Українська)</option>
+            <option value="ja">🇯🇵 Japanese (日本語)</option>
+            <option value="ko">🇰🇷 Korean (한국어)</option>
+            <option value="zh-Hans">🇨🇳 Chinese Simplified (简体中文)</option>
+            <option value="zh-Hant">🇹🇼 Chinese Traditional (繁體中文)</option>
+            <option value="hi">🇮🇳 Hindi (हिन्दी)</option>
+            <option value="ur">🇵🇰 Urdu (اردو)</option>
+            <option value="bn">🇧🇩 Bengali (বাংলা)</option>
+            <option value="id">🇮🇩 Indonesian (Bahasa)</option>
+            <option value="ms">🇲🇾 Malay (Bahasa Melayu)</option>
+            <option value="vi">🇻🇳 Vietnamese (Tiếng Việt)</option>
+            <option value="th">🇹🇭 Thai (ไทย)</option>
+            <option value="nl">🇳🇱 Dutch (Nederlands)</option>
+            <option value="pl">🇵🇱 Polish (Polski)</option>
+            <option value="sv">🇸🇪 Swedish (Svenska)</option>
+            <option value="no">🇳🇴 Norwegian (Norsk)</option>
+            <option value="da">🇩🇰 Danish (Dansk)</option>
+            <option value="fi">🇫🇮 Finnish (Suomi)</option>
+            <option value="cs">🇨🇿 Czech (Čeština)</option>
+            <option value="el">🇬🇷 Greek (Ελληνικά)</option>
+            <option value="he">🇮🇱 Hebrew (עברית)</option>
+            <option value="ro">🇷🇴 Romanian (Română)</option>
+            <option value="hu">🇭🇺 Hungarian (Magyar)</option>
+            <option value="az">🇦🇿 Azerbaijani (Azərbaycan)</option>
+            <option value="hy">🇦🇲 Armenian (Հայերեն)</option>
+            <option value="ka">🇬🇪 Georgian (ქართული)</option>
+            <option value="kk">🇰🇿 Kazakh (Қазақ)</option>
+            <option value="uz">🇺🇿 Uzbek (Oʻzbek)</option>
+            <option value="sw">🇰🇪 Swahili (Kiswahili)</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="voiceName" data-i18n="voiceStyle">Voice Style</label>
+          <div class="voice-row">
+            <select id="voiceName">
+              <option value="" data-i18n="voiceAuto">🎭 Auto (Match Speakers)</option>
+              <option value="Aoede" data-i18n="voiceAoede">🌸 Aoede — Warm Female</option>
+              <option value="Kore" data-i18n="voiceKore">🎙️ Kore — Crisp Female</option>
+              <option value="Leda" data-i18n="voiceLeda">🌷 Leda — Soft Female</option>
+              <option value="Zephyr" data-i18n="voiceZephyr">🌬️ Zephyr — Bright Female</option>
+              <option value="Puck" data-i18n="voicePuck">⚡ Puck — Upbeat Male</option>
+              <option value="Charon" data-i18n="voiceCharon">🎩 Charon — Deep Male</option>
+              <option value="Fenrir" data-i18n="voiceFenrir">🐺 Fenrir — Bold Male</option>
+              <option value="Orus" data-i18n="voiceOrus">🏛️ Orus — Calm Male</option>
+            </select>
+            <button type="button" id="previewVoiceBtn" class="icon-btn preview-btn" title="Preview selected voice" aria-label="Preview voice">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Audio Mixer Card -->
+    <section class="card mixer-card">
+      <div class="slider-block">
+        <div class="slider-header">
+          <label for="origVolume" data-i18n="origAudio">Original Video Audio</label>
+          <div class="presets">
+            <button type="button" class="preset-btn" data-vol="0" data-i18n="mute">Mute</button>
+            <button type="button" class="preset-btn" data-vol="15">15%</button>
+            <button type="button" class="preset-btn" data-vol="40">40%</button>
+            <span class="val-pill" id="origVolumeVal">15%</span>
+          </div>
+        </div>
+        <input type="range" id="origVolume" min="0" max="100" value="15" />
+      </div>
+
+      <div class="slider-block">
+        <div class="slider-header">
+          <label for="dubVolume" data-i18n="dubAudio">Dubbed Voice Volume</label>
+          <span class="val-pill accent" id="dubVolumeVal">100%</span>
+        </div>
+        <input type="range" id="dubVolume" min="50" max="150" value="100" />
+      </div>
+
+      <div class="toggles-row">
+        <label class="switch-label">
+          <input type="checkbox" id="autoDuck" checked />
+          <span class="switch-track"></span>
+          <span data-i18n="autoDuck">Auto-dip video during speech</span>
+        </label>
+
+        <label class="switch-label">
+          <input type="checkbox" id="showCaptions" checked />
+          <span class="switch-track"></span>
+          <span data-i18n="liveCaptions">Live Captions</span>
+        </label>
+      </div>
+    </section>
+
+    <!-- Live Captions Box -->
+    <section class="card captions-card hidden" id="captionsCard">
+      <div class="captions-header">
+        <span class="captions-title" data-i18n="liveTranscript">Live Transcript</span>
+        <button type="button" id="copyCaptionsBtn" class="text-btn" data-i18n="copy">Copy</button>
+      </div>
+      <div class="captions-body" id="captionsBody">
+        <span class="captions-placeholder" data-i18n="waitingSpeech">Waiting for speech...</span>
+      </div>
+    </section>
+
+    <!-- Notice / Failover / Preview Info -->
+    <div id="infoBox" class="info-box hidden"></div>
+
+    <!-- Error Banner -->
+    <div id="errorBox" class="error-box hidden"></div>
+
+    <!-- Main Action Button -->
+    <button id="toggleBtn" class="cta-btn">
+      <span class="wave-bars" id="waveBars">
+        <span></span><span></span><span></span><span></span>
+      </span>
+      <span id="ctaLabel">Start Live Dubbing</span>
+    </button>
+  </div>
+
+  <!-- Donate Modal -->
+  <div id="donateModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-row">
+          <span class="donate-heart">♥</span>
+          <h2 data-i18n="donateTitle">Support DubAiEx</h2>
+        </div>
+        <button type="button" id="closeDonateBtn" class="icon-btn" aria-label="Close">✕</button>
+      </div>
+      <p class="modal-desc" data-i18n="donateDesc">
+        DubAiEx is free and unlimited. If it helps you, feel free to support development via crypto:
+      </p>
+      <div class="network-pills" dir="ltr">
+        <span class="net-pill">Ethereum</span>
+        <span class="net-pill">Base</span>
+        <span class="net-pill">Polygon</span>
+        <span class="net-pill">BSC (BNB)</span>
+        <span class="net-pill">All EVM Networks</span>
+      </div>
+      <p class="modal-sub" data-i18n="donateSub">
+        All popular coins &amp; tokens (ETH, BNB, POL, USDC, USDT, etc.) on Base, Polygon, BNB Smart Chain, Ethereum, and any EVM-compatible network with the same address are supported.
+      </p>
+      <div class="wallet-box" dir="ltr">
+        <code id="walletAddress">0xe78becBFd5822e5972beE19D6De8ea437a852768</code>
+        <button type="button" id="copyWalletBtn" class="mini-btn" data-i18n="copy">Copy</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="i18n.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
