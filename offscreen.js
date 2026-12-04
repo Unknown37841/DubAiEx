@@ -2,33 +2,31 @@ const WS_URL =
   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 const MODEL_NAME = 'models/gemini-3.5-live-translate-preview';
 const TARGET_INPUT_RATE = 16000;
-const CHUNK_MS = 100;
+const CHUNK_MS = 40; // Low-latency 40ms input packets
 const CHUNK_SAMPLES = (TARGET_INPUT_RATE * CHUNK_MS) / 1000;
 const DEFAULT_OUTPUT_RATE = 24000;
 
-// Playback buffering / scheduling constants
-const PREBUFFER_MS = 180;
-const LOOKAHEAD_MS = 220;
-const MAX_QUEUE_BUDGET_MS = 15000; // Generous ceiling so Auto speed catches up instead of skipping words
-const DRAIN_SLICE_MS = 30;
-const SCHEDULE_LEAD_SEC = 0.02;
-const FADE_IN_SEC = 0.012;
+// Playback & latency constants
+const PREBUFFER_MS = 60; // Minimal startup buffer for tight video sync
+const MANUAL_REBUFFER_MS = 220; // Smooth hysteresis when manual speed > 1x outruns live stream
+const WORKLET_LOOKAHEAD_MS = 260;
+const MAX_QUEUE_BUDGET_MS = 15000;
 const DUCK_HOLD_MS = 450;
-const TAIL_FLUSH_DELAY_MS = 140;
+const TAIL_FLUSH_DELAY_MS = 400; // Wait past normal WS jitter before flushing sentence tail
 
 // WSOLA pitch-preserving time-stretcher constants (24kHz mono)
-const WSOLA_WIN = 960; // 40ms
-const WSOLA_OVERLAP = 240; // 10ms
-const WSOLA_HOP_OUT = WSOLA_WIN - WSOLA_OVERLAP; // 720 samples = 30ms
-const WSOLA_SEARCH = 120; // +-5ms
+const WSOLA_WIN = 1200; // 50ms
+const WSOLA_OVERLAP = 360; // 15ms crossfade (covers full vocal pitch period)
+const WSOLA_HOP_OUT = WSOLA_WIN - WSOLA_OVERLAP; // 840 samples = 35ms
+const WSOLA_SEARCH = 180; // +-7.5ms (360-sample search span)
 const HANN_FADE = new Float32Array(WSOLA_OVERLAP);
 for (let i = 0; i < WSOLA_OVERLAP; i++) {
   HANN_FADE[i] = 0.5 * (1 - Math.cos((Math.PI * i) / WSOLA_OVERLAP));
 }
 
-// Auto catch-up speed constants
-const AUTO_LOW_WATER_MS = 280;
-const AUTO_DIVISOR_MS = 2600;
+// Smart Auto catch-up speed constants
+const AUTO_LOW_WATER_MS = 80;
+const AUTO_DIVISOR_MS = 950;
 const MIN_SPEED = 1.0;
 const MAX_SPEED = 3.0;
 
@@ -39,6 +37,7 @@ let outputAudioCtx = null;
 let monitorGainNode = null;
 let dubGainNode = null;
 let workletNode = null;
+let playbackWorklet = null;
 let muteNode = null;
 let sourceNode = null;
 
@@ -71,16 +70,12 @@ let lastSpeedReportAt = 0;
 let pendingFloat = new Float32Array(0);
 let pendingAudioQueue = [];
 
-// WSOLA + playback state
+// WSOLA + AudioWorklet playback state
 let wsolaInput = new Float32Array(0);
 let prevTail = new Float32Array(WSOLA_OVERLAP);
 let hasPrevTail = false;
 let idealNextStart = 0;
-let outputSampleRate = DEFAULT_OUTPUT_RATE;
-let startedPlaying = false;
-let scheduledOutputEndTime = 0;
-let scheduledSources = [];
-let playbackGeneration = 0;
+let workletAvailableSamples = 0;
 
 function reportStatus(state, error = '') {
   offscreenState = state;
@@ -104,10 +99,10 @@ function reportKeySwitch(activeKeyIndex, notice) {
 }
 
 function maybeReportEffectiveSpeed(rate, force = false) {
-  const rounded = Math.round(rate * 20) / 20; // nearest 0.05x
+  const rounded = Math.round(rate * 20) / 20;
   const now = Date.now();
   if (!force && Math.abs(rounded - lastReportedSpeed) < 0.05) return;
-  if (!force && now - lastSpeedReportAt < 350) return;
+  if (!force && now - lastSpeedReportAt < 300) return;
   lastReportedSpeed = rounded;
   lastSpeedReportAt = now;
   chrome.runtime
@@ -177,7 +172,7 @@ function parseSampleRate(mimeType) {
 function downsampleBuffer(input, srcRate, dstRate) {
   if (srcRate === dstRate) return input;
   const ratio = srcRate / dstRate;
-  const outLen = Math.round(input.length / ratio);
+  const outLen = Math.max(1, Math.round(input.length / ratio));
   const output = new Float32Array(outLen);
   for (let i = 0; i < outLen; i++) {
     const start = Math.floor(i * ratio);
@@ -213,6 +208,17 @@ function applyDubGain() {
   dubGainNode.gain.setTargetAtTime(target, outputAudioCtx.currentTime, 0.04);
 }
 
+function syncWorkletBufferingConfig() {
+  if (!playbackWorklet) return;
+  const preMs = !autoSpeedEnabled && manualSpeed > 1.05 ? MANUAL_REBUFFER_MS : PREBUFFER_MS;
+  const rebufMs = !autoSpeedEnabled && manualSpeed > 1.05 ? MANUAL_REBUFFER_MS : PREBUFFER_MS;
+  playbackWorklet.port.postMessage({
+    type: 'config',
+    prebufferSamples: Math.round((DEFAULT_OUTPUT_RATE * preMs) / 1000),
+    rebufferSamples: Math.round((DEFAULT_OUTPUT_RATE * rebufMs) / 1000),
+  });
+}
+
 function triggerDucking() {
   if (duckRestoreTimer) {
     clearTimeout(duckRestoreTimer);
@@ -230,7 +236,7 @@ function scheduleDuckRestore() {
   }
   duckRestoreTimer = setTimeout(() => {
     duckRestoreTimer = null;
-    if (scheduledSources.length === 0 && getUnconsumedSampleCount() === 0) {
+    if (workletAvailableSamples === 0 && getUnconsumedSampleCount() === 0) {
       isDuckingActive = false;
       applyMonitorGain();
     }
@@ -243,21 +249,18 @@ function getUnconsumedSampleCount() {
 }
 
 function flushPlayback() {
-  for (const src of scheduledSources) {
-    try {
-      src.stop();
-    } catch {}
-  }
-  scheduledSources = [];
   wsolaInput = new Float32Array(0);
   prevTail.fill(0);
   hasPrevTail = false;
   idealNextStart = 0;
-  startedPlaying = false;
-  scheduledOutputEndTime = 0;
-  currentAutoSpeed = 1.0;
-  playbackGeneration += 1;
+  workletAvailableSamples = 0;
+  currentAutoSpeed = autoSpeedEnabled ? 1.0 : clampSpeed(manualSpeed);
   isDuckingActive = false;
+  if (playbackWorklet) {
+    try {
+      playbackWorklet.port.postMessage({ type: 'clear' });
+    } catch {}
+  }
   if (duckRestoreTimer) {
     clearTimeout(duckRestoreTimer);
     duckRestoreTimer = null;
@@ -280,18 +283,15 @@ function computeEffectiveSpeed() {
     return currentAutoSpeed;
   }
 
-  const unconsumedMs = (getUnconsumedSampleCount() / outputSampleRate) * 1000;
-  const aheadMs = outputAudioCtx
-    ? Math.max(0, (scheduledOutputEndTime - outputAudioCtx.currentTime) * 1000)
-    : 0;
-  const totalBacklogMs = unconsumedMs + aheadMs;
+  const totalSamples = getUnconsumedSampleCount() + workletAvailableSamples;
+  const totalBacklogMs = (totalSamples / DEFAULT_OUTPUT_RATE) * 1000;
 
   let target = MIN_SPEED;
   if (totalBacklogMs > AUTO_LOW_WATER_MS) {
     target = Math.min(MAX_SPEED, MIN_SPEED + (totalBacklogMs - AUTO_LOW_WATER_MS) / AUTO_DIVISOR_MS);
   }
 
-  const alpha = target > currentAutoSpeed ? 0.14 : 0.08;
+  const alpha = target > currentAutoSpeed ? 0.24 : 0.12;
   currentAutoSpeed = clampSpeed(currentAutoSpeed + (target - currentAutoSpeed) * alpha);
   maybeReportEffectiveSpeed(currentAutoSpeed);
   return currentAutoSpeed;
@@ -301,7 +301,6 @@ function findBestOverlapOffset(minOff, maxOff) {
   let bestOff = Math.max(minOff, Math.min(maxOff, idealNextStart));
   let bestSad = Infinity;
 
-  // Coarse search (stride 4)
   for (let off = minOff; off <= maxOff; off += 4) {
     let sad = 0;
     for (let k = 0; k < WSOLA_OVERLAP; k += 2) {
@@ -313,7 +312,6 @@ function findBestOverlapOffset(minOff, maxOff) {
     }
   }
 
-  // Fine search around best coarse match
   const fineStart = Math.max(minOff, bestOff - 3);
   const fineEnd = Math.min(maxOff, bestOff + 3);
   for (let off = fineStart; off <= fineEnd; off++) {
@@ -331,6 +329,31 @@ function findBestOverlapOffset(minOff, maxOff) {
 }
 
 function stepWsola(rate) {
+  // Fast 0ms-latency pass-through path at 1.0x
+  if (rate <= 1.02) {
+    if (!hasPrevTail) {
+      if (wsolaInput.length === 0) return null;
+      const take = Math.min(WSOLA_HOP_OUT, wsolaInput.length);
+      const out = wsolaInput.slice(0, take);
+      wsolaInput = wsolaInput.slice(take);
+      return out;
+    }
+
+    // Smoothly transition out of WSOLA overlap back into 0ms pass-through
+    if (wsolaInput.length < idealNextStart + WSOLA_OVERLAP) return null;
+    const out = new Float32Array(WSOLA_OVERLAP);
+    for (let k = 0; k < WSOLA_OVERLAP; k++) {
+      const w = HANN_FADE[k];
+      out[k] = prevTail[k] * (1 - w) + wsolaInput[idealNextStart + k] * w;
+    }
+    wsolaInput = wsolaInput.slice(idealNextStart + WSOLA_OVERLAP);
+    prevTail.fill(0);
+    hasPrevTail = false;
+    idealNextStart = 0;
+    return out;
+  }
+
+  // WSOLA pitch-preserving compression path for rate > 1.02x
   if (!hasPrevTail) {
     if (wsolaInput.length < WSOLA_WIN) return null;
     const out = wsolaInput.slice(0, WSOLA_HOP_OUT);
@@ -345,10 +368,7 @@ function stepWsola(rate) {
 
   const minOff = Math.max(0, idealNextStart - WSOLA_SEARCH);
   const maxOff = Math.min(wsolaInput.length - WSOLA_WIN, idealNextStart + WSOLA_SEARCH);
-  const bestOff =
-    rate <= 1.01
-      ? Math.max(minOff, Math.min(maxOff, idealNextStart))
-      : findBestOverlapOffset(minOff, maxOff);
+  const bestOff = findBestOverlapOffset(minOff, maxOff);
 
   const out = new Float32Array(WSOLA_HOP_OUT);
   for (let k = 0; k < WSOLA_OVERLAP; k++) {
@@ -369,55 +389,29 @@ function stepWsola(rate) {
   return out;
 }
 
-function scheduleFloatFrame(float32) {
-  if (!outputAudioCtx || !dubGainNode || float32.length === 0) return;
-  const gen = playbackGeneration;
-  const audioBuffer = outputAudioCtx.createBuffer(1, float32.length, outputSampleRate);
-  audioBuffer.copyToChannel(float32, 0);
-
-  if (gen !== playbackGeneration || !outputAudioCtx) return;
-
-  const src = outputAudioCtx.createBufferSource();
-  const fadeGain = outputAudioCtx.createGain();
-  src.buffer = audioBuffer;
-  src.connect(fadeGain);
-  fadeGain.connect(dubGainNode);
-
-  const now = outputAudioCtx.currentTime;
-  const startAt =
-    scheduledOutputEndTime > now + SCHEDULE_LEAD_SEC
-      ? scheduledOutputEndTime
-      : now + SCHEDULE_LEAD_SEC;
-
-  if (scheduledOutputEndTime <= now) {
-    fadeGain.gain.setValueAtTime(0, startAt);
-    fadeGain.gain.linearRampToValueAtTime(1, startAt + Math.min(FADE_IN_SEC, audioBuffer.duration / 2));
-  } else {
-    fadeGain.gain.setValueAtTime(1, startAt);
-  }
-
+function pushFrameToWorklet(float32) {
+  if (!playbackWorklet || float32.length === 0) return;
   triggerDucking();
-  src.start(startAt);
-  scheduledOutputEndTime = startAt + audioBuffer.duration;
-  scheduledSources.push(src);
+  workletAvailableSamples += float32.length;
+  const copy = new Float32Array(float32.length);
+  copy.set(float32);
+  playbackWorklet.port.postMessage({ type: 'push', samples: copy.buffer }, [copy.buffer]);
+}
 
-  src.onended = () => {
-    scheduledSources = scheduledSources.filter((item) => item !== src);
-    src.disconnect();
-    fadeGain.disconnect();
-    drainPlaybackQueue();
-    if (scheduledSources.length === 0 && getUnconsumedSampleCount() === 0) {
-      scheduleDuckRestore();
-    }
-  };
+function drainPlaybackQueue() {
+  if (!playbackWorklet) return;
+  const lookaheadSamples = Math.round((DEFAULT_OUTPUT_RATE * WORKLET_LOOKAHEAD_MS) / 1000);
+
+  while (workletAvailableSamples < lookaheadSamples) {
+    const rate = computeEffectiveSpeed();
+    const frame = stepWsola(rate);
+    if (!frame) break;
+    pushFrameToWorklet(frame);
+  }
 }
 
 function flushWsolaTail() {
-  if (!outputAudioCtx || wsolaInput.length === 0) return;
-
-  if (!startedPlaying) {
-    startedPlaying = true;
-  }
+  if (!playbackWorklet) return;
 
   drainPlaybackQueue();
 
@@ -433,20 +427,22 @@ function flushWsolaTail() {
         tailOut[k] = prevTail[k] * (1 - w) + tailOut[k] * w;
       }
     }
-    scheduleFloatFrame(tailOut);
+    pushFrameToWorklet(tailOut);
   } else if (hasPrevTail) {
-    // Emit fading tail if no samples remain past idealNextStart
     const fadeOut = new Float32Array(WSOLA_OVERLAP);
     for (let k = 0; k < WSOLA_OVERLAP; k++) {
       fadeOut[k] = prevTail[k] * (1 - HANN_FADE[k]);
     }
-    scheduleFloatFrame(fadeOut);
+    pushFrameToWorklet(fadeOut);
   }
 
   wsolaInput = new Float32Array(0);
   prevTail.fill(0);
   hasPrevTail = false;
   idealNextStart = 0;
+
+  // Ensure short final utterances start playing even if under prebufferSamples
+  playbackWorklet.port.postMessage({ type: 'forceStart' });
 }
 
 function resetTailFlushTimer() {
@@ -455,30 +451,14 @@ function resetTailFlushTimer() {
   }
   tailFlushTimer = setTimeout(() => {
     tailFlushTimer = null;
-    if (isRunning && wsolaInput.length > 0) {
+    if (isRunning && (wsolaInput.length > 0 || hasPrevTail || workletAvailableSamples > 0)) {
       flushWsolaTail();
     }
   }, TAIL_FLUSH_DELAY_MS);
 }
 
-function drainPlaybackQueue() {
-  if (!outputAudioCtx || !startedPlaying) return;
-
-  while (true) {
-    const aheadMs = (scheduledOutputEndTime - outputAudioCtx.currentTime) * 1000;
-    if (aheadMs >= LOOKAHEAD_MS) {
-      break;
-    }
-
-    const rate = computeEffectiveSpeed();
-    const frame = stepWsola(rate);
-    if (!frame) break;
-    scheduleFloatFrame(frame);
-  }
-}
-
 function trimEmergencyBudget() {
-  const maxSamples = Math.floor((outputSampleRate * MAX_QUEUE_BUDGET_MS) / 1000);
+  const maxSamples = Math.floor((DEFAULT_OUTPUT_RATE * MAX_QUEUE_BUDGET_MS) / 1000);
   if (wsolaInput.length > maxSamples) {
     const drop = wsolaInput.length - maxSamples;
     wsolaInput = wsolaInput.slice(drop);
@@ -489,15 +469,16 @@ function trimEmergencyBudget() {
 }
 
 function enqueueDubAudio(pcmBuffer, sampleRate) {
-  if (pcmBuffer.byteLength < 2 || !outputAudioCtx) return;
-  if (sampleRate > 0) {
-    outputSampleRate = sampleRate;
-  }
+  if (pcmBuffer.byteLength < 2 || !playbackWorklet) return;
 
   const int16 = new Int16Array(pcmBuffer);
-  const incoming = new Float32Array(int16.length);
+  let incoming = new Float32Array(int16.length);
   for (let i = 0; i < int16.length; i++) {
     incoming[i] = int16[i] / 32768.0;
+  }
+
+  if (sampleRate > 0 && sampleRate !== DEFAULT_OUTPUT_RATE) {
+    incoming = downsampleBuffer(incoming, sampleRate, DEFAULT_OUTPUT_RATE);
   }
 
   const combined = new Float32Array(wsolaInput.length + incoming.length);
@@ -507,12 +488,6 @@ function enqueueDubAudio(pcmBuffer, sampleRate) {
   trimEmergencyBudget();
 
   resetTailFlushTimer();
-
-  const bufferedMs = (getUnconsumedSampleCount() / outputSampleRate) * 1000;
-  if (!startedPlaying) {
-    if (bufferedMs < PREBUFFER_MS) return;
-    startedPlaying = true;
-  }
   drainPlaybackQueue();
 }
 
@@ -763,6 +738,13 @@ function cleanup() {
     } catch {}
     workletNode = null;
   }
+  if (playbackWorklet) {
+    try {
+      playbackWorklet.port.close();
+      playbackWorklet.disconnect();
+    } catch {}
+    playbackWorklet = null;
+  }
   if (muteNode) {
     try {
       muteNode.disconnect();
@@ -854,6 +836,33 @@ async function startDubbing(streamId, config) {
     dubGainNode.gain.value = dubVolume;
     dubGainNode.connect(outputAudioCtx.destination);
 
+    // Output AudioWorklet ring buffer for click-free continuous playback
+    await outputAudioCtx.audioWorklet.addModule('playback-processor.js');
+    if (!isRunning || !outputAudioCtx) return;
+
+    playbackWorklet = new AudioWorkletNode(outputAudioCtx, 'dub-playback-processor', {
+      numberOfInputs: 0,
+      numberOfOutputs: 1,
+      outputChannelCount: [1],
+    });
+    playbackWorklet.connect(dubGainNode);
+    syncWorkletBufferingConfig();
+
+    playbackWorklet.port.onmessage = (event) => {
+      const msg = event.data;
+      if (!msg || msg.type !== 'level') return;
+      workletAvailableSamples = msg.available || 0;
+      if (!msg.active && getUnconsumedSampleCount() === 0) {
+        scheduleDuckRestore();
+        if (autoSpeedEnabled) {
+          currentAutoSpeed = 1.0;
+          maybeReportEffectiveSpeed(1.0);
+        }
+      }
+      drainPlaybackQueue();
+    };
+
+    // Input capture AudioWorklet
     await inputAudioCtx.audioWorklet.addModule('pcm-processor.js');
     if (!isRunning || !inputAudioCtx) return;
 
@@ -928,6 +937,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (typeof msg.autoDuck === 'boolean') autoDuckEnabled = msg.autoDuck;
     if (typeof msg.autoSpeed === 'boolean') autoSpeedEnabled = msg.autoSpeed;
     if (typeof msg.dubSpeed === 'number') manualSpeed = clampSpeed(msg.dubSpeed);
+    syncWorkletBufferingConfig();
     if (!autoSpeedEnabled) {
       currentAutoSpeed = manualSpeed;
       maybeReportEffectiveSpeed(manualSpeed, true);
