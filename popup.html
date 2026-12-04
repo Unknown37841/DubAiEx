@@ -172,6 +172,20 @@
         <input type="range" id="dubVolume" min="50" max="150" value="100" />
       </div>
 
+      <div class="slider-block">
+        <div class="slider-header">
+          <label for="dubSpeed" data-i18n="dubSpeed">Dubbing Speed</label>
+          <div class="presets">
+            <button type="button" id="autoSpeedBtn" class="preset-btn active" data-i18n="autoSpeedBtn">Auto</button>
+            <button type="button" class="preset-btn" data-speed="1">1x</button>
+            <button type="button" class="preset-btn" data-speed="1.5">1.5x</button>
+            <button type="button" class="preset-btn" data-speed="2">2x</button>
+            <span class="val-pill speed-pill" id="dubSpeedVal">Auto</span>
+          </div>
+        </div>
+        <input type="range" id="dubSpeed" min="1" max="3" step="0.05" value="1" />
+      </div>
+
       <div class="toggles-row">
         <label class="switch-label">
           <input type="checkbox" id="autoDuck" checked />

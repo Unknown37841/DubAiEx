@@ -4,6 +4,7 @@ let lastNotice = '';
 let sessionStartedAt = null;
 let activeKeyIndex = 0;
 let activeTabId = null;
+let effectiveSpeed = 1.0;
 let captionChunks = [];
 
 const MAX_CAPTION_CHUNKS = 30;
@@ -196,6 +197,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       await hydrateSessionState();
       const hasDoc = await hasOffscreenDocument();
 
+      let liveSpeed = null;
       if (hasDoc) {
         const live = await queryOffscreenState();
         if (live && live.state) {
@@ -203,6 +205,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           lastError = live.error || '';
           sessionStartedAt = live.startedAt || sessionStartedAt;
           activeKeyIndex = live.activeKeyIndex ?? activeKeyIndex;
+          if (typeof live.effectiveSpeed === 'number') {
+            liveSpeed = live.effectiveSpeed;
+            effectiveSpeed = live.effectiveSpeed;
+          }
           updateActionBadge(currentState);
           saveSessionState();
         }
@@ -221,6 +227,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         startedAt: sessionStartedAt,
         captions: captionChunks,
         activeKeyIndex,
+        effectiveSpeed: liveSpeed ?? effectiveSpeed,
       });
     })();
     return true;
@@ -237,6 +244,20 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     chrome.storage.local.set({ activeKeyIndex }).catch(() => {});
     saveSessionState();
     broadcastStatus();
+    return false;
+  }
+
+  if (msg.type === 'OFFSCREEN_SPEED_LIVE') {
+    if (typeof msg.effectiveSpeed === 'number') {
+      effectiveSpeed = msg.effectiveSpeed;
+      chrome.runtime
+        .sendMessage({
+          type: 'SPEED_UPDATE',
+          effectiveSpeed: msg.effectiveSpeed,
+          autoSpeed: msg.autoSpeed,
+        })
+        .catch(() => {});
+    }
     return false;
   }
 
@@ -313,6 +334,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         origVolume: msg.origVolume,
         dubVolume: msg.dubVolume,
         autoDuck: msg.autoDuck,
+        autoSpeed: msg.autoSpeed,
+        dubSpeed: msg.dubSpeed,
       })
       .catch(() => {});
     return false;

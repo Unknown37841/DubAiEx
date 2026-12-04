@@ -6,14 +6,31 @@ const CHUNK_MS = 100;
 const CHUNK_SAMPLES = (TARGET_INPUT_RATE * CHUNK_MS) / 1000;
 const DEFAULT_OUTPUT_RATE = 24000;
 
-// Playback buffering / gapless scheduling constants
+// Playback buffering / scheduling constants
 const PREBUFFER_MS = 180;
 const LOOKAHEAD_MS = 220;
-const MAX_QUEUE_BUDGET_MS = 700;
-const DRAIN_SLICE_MS = 80;
+const MAX_QUEUE_BUDGET_MS = 15000; // Generous ceiling so Auto speed catches up instead of skipping words
+const DRAIN_SLICE_MS = 30;
 const SCHEDULE_LEAD_SEC = 0.02;
 const FADE_IN_SEC = 0.012;
 const DUCK_HOLD_MS = 450;
+const TAIL_FLUSH_DELAY_MS = 140;
+
+// WSOLA pitch-preserving time-stretcher constants (24kHz mono)
+const WSOLA_WIN = 960; // 40ms
+const WSOLA_OVERLAP = 240; // 10ms
+const WSOLA_HOP_OUT = WSOLA_WIN - WSOLA_OVERLAP; // 720 samples = 30ms
+const WSOLA_SEARCH = 120; // +-5ms
+const HANN_FADE = new Float32Array(WSOLA_OVERLAP);
+for (let i = 0; i < WSOLA_OVERLAP; i++) {
+  HANN_FADE[i] = 0.5 * (1 - Math.cos((Math.PI * i) / WSOLA_OVERLAP));
+}
+
+// Auto catch-up speed constants
+const AUTO_LOW_WATER_MS = 280;
+const AUTO_DIVISOR_MS = 2600;
+const MIN_SPEED = 1.0;
+const MAX_SPEED = 3.0;
 
 let ws = null;
 let mediaStream = null;
@@ -34,23 +51,31 @@ let activeConfig = null;
 let sessionResumptionHandle = null;
 let reconnectTimer = null;
 let duckRestoreTimer = null;
+let tailFlushTimer = null;
 let isDuckingActive = false;
 let streamGeneration = 0;
 let failedKeyCountInCycle = 0;
 let triedResumption = false;
 
-// Mixer state
+// Mixer & speed state
 let baseOrigVolume = 0.15;
 let dubVolume = 1.0;
 let autoDuckEnabled = true;
+let autoSpeedEnabled = true;
+let manualSpeed = 1.0;
+let currentAutoSpeed = 1.0;
+let lastReportedSpeed = 1.0;
+let lastSpeedReportAt = 0;
 
-// Resampling / chunking state
+// Resampling / input chunking state
 let pendingFloat = new Float32Array(0);
 let pendingAudioQueue = [];
 
-// Playback queue state
-let queuedPcm = [];
-let queuedSamples = 0;
+// WSOLA + playback state
+let wsolaInput = new Float32Array(0);
+let prevTail = new Float32Array(WSOLA_OVERLAP);
+let hasPrevTail = false;
+let idealNextStart = 0;
 let outputSampleRate = DEFAULT_OUTPUT_RATE;
 let startedPlaying = false;
 let scheduledOutputEndTime = 0;
@@ -78,6 +103,22 @@ function reportKeySwitch(activeKeyIndex, notice) {
     .catch(() => {});
 }
 
+function maybeReportEffectiveSpeed(rate, force = false) {
+  const rounded = Math.round(rate * 20) / 20; // nearest 0.05x
+  const now = Date.now();
+  if (!force && Math.abs(rounded - lastReportedSpeed) < 0.05) return;
+  if (!force && now - lastSpeedReportAt < 350) return;
+  lastReportedSpeed = rounded;
+  lastSpeedReportAt = now;
+  chrome.runtime
+    .sendMessage({
+      type: 'OFFSCREEN_SPEED_LIVE',
+      effectiveSpeed: rounded,
+      autoSpeed: autoSpeedEnabled,
+    })
+    .catch(() => {});
+}
+
 function getCurrentApiKey(config) {
   if (!config) return '';
   if (Array.isArray(config.apiKeys) && config.apiKeys.length > 0) {
@@ -101,7 +142,7 @@ function tryFailoverKey(reason) {
   triedResumption = false;
 
   const notice = `Key #${prevIdx + 1} hit limit/error → Switched to Key #${nextIdx + 1}`;
-  console.warn('[LiveDub]', notice, reason);
+  console.warn('[DubAiEx]', notice, reason);
   reportKeySwitch(nextIdx, notice);
   openWebSocket(activeConfig);
   return true;
@@ -189,11 +230,16 @@ function scheduleDuckRestore() {
   }
   duckRestoreTimer = setTimeout(() => {
     duckRestoreTimer = null;
-    if (scheduledSources.length === 0 && queuedSamples === 0) {
+    if (scheduledSources.length === 0 && getUnconsumedSampleCount() === 0) {
       isDuckingActive = false;
       applyMonitorGain();
     }
   }, DUCK_HOLD_MS);
+}
+
+function getUnconsumedSampleCount() {
+  const base = hasPrevTail ? Math.min(idealNextStart, wsolaInput.length) : 0;
+  return Math.max(0, wsolaInput.length - base);
 }
 
 function flushPlayback() {
@@ -203,63 +249,131 @@ function flushPlayback() {
     } catch {}
   }
   scheduledSources = [];
-  queuedPcm = [];
-  queuedSamples = 0;
+  wsolaInput = new Float32Array(0);
+  prevTail.fill(0);
+  hasPrevTail = false;
+  idealNextStart = 0;
   startedPlaying = false;
   scheduledOutputEndTime = 0;
+  currentAutoSpeed = 1.0;
   playbackGeneration += 1;
   isDuckingActive = false;
   if (duckRestoreTimer) {
     clearTimeout(duckRestoreTimer);
     duckRestoreTimer = null;
   }
+  if (tailFlushTimer) {
+    clearTimeout(tailFlushTimer);
+    tailFlushTimer = null;
+  }
   applyMonitorGain();
 }
 
-function trimQueuedBudget() {
-  let queuedMs = (queuedSamples / outputSampleRate) * 1000;
-  while (queuedPcm.length > 0 && queuedMs > MAX_QUEUE_BUDGET_MS) {
-    const dropped = queuedPcm.shift();
-    if (!dropped) break;
-    queuedSamples = Math.max(0, queuedSamples - dropped.byteLength / 2);
-    queuedMs = (queuedSamples / outputSampleRate) * 1000;
-  }
+function clampSpeed(rate) {
+  if (!Number.isFinite(rate)) return MIN_SPEED;
+  return Math.max(MIN_SPEED, Math.min(MAX_SPEED, rate));
 }
 
-function takeQueuedSamples(sampleCount) {
-  if (sampleCount <= 0 || queuedSamples <= 0) return null;
-  const count = Math.min(sampleCount, queuedSamples);
-  const out = new Int16Array(count);
-  let offset = 0;
+function computeEffectiveSpeed() {
+  if (!autoSpeedEnabled) {
+    currentAutoSpeed = clampSpeed(manualSpeed);
+    return currentAutoSpeed;
+  }
 
-  while (offset < count && queuedPcm.length > 0) {
-    const head = new Int16Array(queuedPcm[0]);
-    const needed = count - offset;
-    if (head.length <= needed) {
-      out.set(head, offset);
-      offset += head.length;
-      queuedPcm.shift();
-    } else {
-      out.set(head.subarray(0, needed), offset);
-      const rest = head.subarray(needed);
-      queuedPcm[0] = rest.buffer.slice(rest.byteOffset, rest.byteOffset + rest.byteLength);
-      offset += needed;
+  const unconsumedMs = (getUnconsumedSampleCount() / outputSampleRate) * 1000;
+  const aheadMs = outputAudioCtx
+    ? Math.max(0, (scheduledOutputEndTime - outputAudioCtx.currentTime) * 1000)
+    : 0;
+  const totalBacklogMs = unconsumedMs + aheadMs;
+
+  let target = MIN_SPEED;
+  if (totalBacklogMs > AUTO_LOW_WATER_MS) {
+    target = Math.min(MAX_SPEED, MIN_SPEED + (totalBacklogMs - AUTO_LOW_WATER_MS) / AUTO_DIVISOR_MS);
+  }
+
+  const alpha = target > currentAutoSpeed ? 0.14 : 0.08;
+  currentAutoSpeed = clampSpeed(currentAutoSpeed + (target - currentAutoSpeed) * alpha);
+  maybeReportEffectiveSpeed(currentAutoSpeed);
+  return currentAutoSpeed;
+}
+
+function findBestOverlapOffset(minOff, maxOff) {
+  let bestOff = Math.max(minOff, Math.min(maxOff, idealNextStart));
+  let bestSad = Infinity;
+
+  // Coarse search (stride 4)
+  for (let off = minOff; off <= maxOff; off += 4) {
+    let sad = 0;
+    for (let k = 0; k < WSOLA_OVERLAP; k += 2) {
+      sad += Math.abs(prevTail[k] - wsolaInput[off + k]);
+    }
+    if (sad < bestSad) {
+      bestSad = sad;
+      bestOff = off;
     }
   }
 
-  queuedSamples -= offset;
-  return out.buffer;
+  // Fine search around best coarse match
+  const fineStart = Math.max(minOff, bestOff - 3);
+  const fineEnd = Math.min(maxOff, bestOff + 3);
+  for (let off = fineStart; off <= fineEnd; off++) {
+    let sad = 0;
+    for (let k = 0; k < WSOLA_OVERLAP; k += 2) {
+      sad += Math.abs(prevTail[k] - wsolaInput[off + k]);
+    }
+    if (sad < bestSad) {
+      bestSad = sad;
+      bestOff = off;
+    }
+  }
+
+  return bestOff;
 }
 
-function scheduleGapless(pcmBuffer) {
-  if (!outputAudioCtx || !dubGainNode) return;
-  const gen = playbackGeneration;
-  const int16 = new Int16Array(pcmBuffer);
-  const audioBuffer = outputAudioCtx.createBuffer(1, int16.length, outputSampleRate);
-  const channel = audioBuffer.getChannelData(0);
-  for (let i = 0; i < int16.length; i++) {
-    channel[i] = int16[i] / 32768.0;
+function stepWsola(rate) {
+  if (!hasPrevTail) {
+    if (wsolaInput.length < WSOLA_WIN) return null;
+    const out = wsolaInput.slice(0, WSOLA_HOP_OUT);
+    prevTail.set(wsolaInput.subarray(WSOLA_HOP_OUT, WSOLA_WIN));
+    hasPrevTail = true;
+    idealNextStart = Math.round(WSOLA_HOP_OUT * rate);
+    return out;
   }
+
+  const minNeeded = idealNextStart + WSOLA_SEARCH + WSOLA_WIN;
+  if (wsolaInput.length < minNeeded) return null;
+
+  const minOff = Math.max(0, idealNextStart - WSOLA_SEARCH);
+  const maxOff = Math.min(wsolaInput.length - WSOLA_WIN, idealNextStart + WSOLA_SEARCH);
+  const bestOff =
+    rate <= 1.01
+      ? Math.max(minOff, Math.min(maxOff, idealNextStart))
+      : findBestOverlapOffset(minOff, maxOff);
+
+  const out = new Float32Array(WSOLA_HOP_OUT);
+  for (let k = 0; k < WSOLA_OVERLAP; k++) {
+    const w = HANN_FADE[k];
+    out[k] = prevTail[k] * (1 - w) + wsolaInput[bestOff + k] * w;
+  }
+  out.set(wsolaInput.subarray(bestOff + WSOLA_OVERLAP, bestOff + WSOLA_HOP_OUT), WSOLA_OVERLAP);
+
+  prevTail.set(wsolaInput.subarray(bestOff + WSOLA_HOP_OUT, bestOff + WSOLA_WIN));
+  idealNextStart = bestOff + Math.round(WSOLA_HOP_OUT * rate);
+
+  const safeDrop = Math.max(0, idealNextStart - WSOLA_SEARCH);
+  if (safeDrop > 0) {
+    wsolaInput = wsolaInput.slice(safeDrop);
+    idealNextStart -= safeDrop;
+  }
+
+  return out;
+}
+
+function scheduleFloatFrame(float32) {
+  if (!outputAudioCtx || !dubGainNode || float32.length === 0) return;
+  const gen = playbackGeneration;
+  const audioBuffer = outputAudioCtx.createBuffer(1, float32.length, outputSampleRate);
+  audioBuffer.copyToChannel(float32, 0);
 
   if (gen !== playbackGeneration || !outputAudioCtx) return;
 
@@ -292,26 +406,85 @@ function scheduleGapless(pcmBuffer) {
     src.disconnect();
     fadeGain.disconnect();
     drainPlaybackQueue();
-    if (scheduledSources.length === 0 && queuedSamples === 0) {
+    if (scheduledSources.length === 0 && getUnconsumedSampleCount() === 0) {
       scheduleDuckRestore();
     }
   };
 }
 
+function flushWsolaTail() {
+  if (!outputAudioCtx || wsolaInput.length === 0) return;
+
+  if (!startedPlaying) {
+    startedPlaying = true;
+  }
+
+  drainPlaybackQueue();
+
+  const startPos = hasPrevTail ? Math.min(idealNextStart, wsolaInput.length) : 0;
+  const remLen = wsolaInput.length - startPos;
+  if (remLen > 0) {
+    const tailOut = new Float32Array(remLen);
+    tailOut.set(wsolaInput.subarray(startPos));
+    if (hasPrevTail) {
+      const blendLen = Math.min(WSOLA_OVERLAP, remLen);
+      for (let k = 0; k < blendLen; k++) {
+        const w = HANN_FADE[k];
+        tailOut[k] = prevTail[k] * (1 - w) + tailOut[k] * w;
+      }
+    }
+    scheduleFloatFrame(tailOut);
+  } else if (hasPrevTail) {
+    // Emit fading tail if no samples remain past idealNextStart
+    const fadeOut = new Float32Array(WSOLA_OVERLAP);
+    for (let k = 0; k < WSOLA_OVERLAP; k++) {
+      fadeOut[k] = prevTail[k] * (1 - HANN_FADE[k]);
+    }
+    scheduleFloatFrame(fadeOut);
+  }
+
+  wsolaInput = new Float32Array(0);
+  prevTail.fill(0);
+  hasPrevTail = false;
+  idealNextStart = 0;
+}
+
+function resetTailFlushTimer() {
+  if (tailFlushTimer) {
+    clearTimeout(tailFlushTimer);
+  }
+  tailFlushTimer = setTimeout(() => {
+    tailFlushTimer = null;
+    if (isRunning && wsolaInput.length > 0) {
+      flushWsolaTail();
+    }
+  }, TAIL_FLUSH_DELAY_MS);
+}
+
 function drainPlaybackQueue() {
   if (!outputAudioCtx || !startedPlaying) return;
 
-  while (queuedSamples > 0) {
+  while (true) {
     const aheadMs = (scheduledOutputEndTime - outputAudioCtx.currentTime) * 1000;
-    const sliceSamples = Math.max(1, Math.floor((outputSampleRate * DRAIN_SLICE_MS) / 1000));
-    if (aheadMs >= LOOKAHEAD_MS || (aheadMs > 80 && queuedSamples < sliceSamples)) {
+    if (aheadMs >= LOOKAHEAD_MS) {
       break;
     }
 
-    const toTake = queuedSamples >= sliceSamples ? sliceSamples : queuedSamples;
-    const pcm = takeQueuedSamples(toTake);
-    if (!pcm) break;
-    scheduleGapless(pcm);
+    const rate = computeEffectiveSpeed();
+    const frame = stepWsola(rate);
+    if (!frame) break;
+    scheduleFloatFrame(frame);
+  }
+}
+
+function trimEmergencyBudget() {
+  const maxSamples = Math.floor((outputSampleRate * MAX_QUEUE_BUDGET_MS) / 1000);
+  if (wsolaInput.length > maxSamples) {
+    const drop = wsolaInput.length - maxSamples;
+    wsolaInput = wsolaInput.slice(drop);
+    prevTail.fill(0);
+    hasPrevTail = false;
+    idealNextStart = 0;
   }
 }
 
@@ -321,12 +494,21 @@ function enqueueDubAudio(pcmBuffer, sampleRate) {
     outputSampleRate = sampleRate;
   }
 
-  const samples = pcmBuffer.byteLength / 2;
-  queuedPcm.push(pcmBuffer.slice(0));
-  queuedSamples += samples;
-  trimQueuedBudget();
+  const int16 = new Int16Array(pcmBuffer);
+  const incoming = new Float32Array(int16.length);
+  for (let i = 0; i < int16.length; i++) {
+    incoming[i] = int16[i] / 32768.0;
+  }
 
-  const bufferedMs = (queuedSamples / outputSampleRate) * 1000;
+  const combined = new Float32Array(wsolaInput.length + incoming.length);
+  combined.set(wsolaInput, 0);
+  combined.set(incoming, wsolaInput.length);
+  wsolaInput = combined;
+  trimEmergencyBudget();
+
+  resetTailFlushTimer();
+
+  const bufferedMs = (getUnconsumedSampleCount() / outputSampleRate) * 1000;
   if (!startedPlaying) {
     if (bufferedMs < PREBUFFER_MS) return;
     startedPlaying = true;
@@ -509,6 +691,14 @@ function openWebSocket(config) {
         const pcm = base64ToArrayBuffer(inline.data);
         enqueueDubAudio(pcm, rate);
       }
+
+      if (serverContent?.turnComplete || serverContent?.turn_complete) {
+        if (tailFlushTimer) {
+          clearTimeout(tailFlushTimer);
+          tailFlushTimer = null;
+        }
+        flushWsolaTail();
+      }
     } catch (err) {
       console.error('[DubAiEx] Message error:', err);
     }
@@ -531,14 +721,12 @@ function openWebSocket(config) {
 
     const reasonText = lastServerError || event.reason || `Code ${event.code}`;
 
-    // If session died unexpectedly without an API-level error and we have a handle, try resuming once
     if (!lastServerError && event.code !== 1008 && sessionResumptionHandle && !triedResumption) {
       triedResumption = true;
       openWebSocket(activeConfig);
       return;
     }
 
-    // Attempt automatic failover to the next configured API key
     if (tryFailoverKey(reasonText)) {
       return;
     }
@@ -634,6 +822,10 @@ async function startDubbing(streamId, config) {
   baseOrigVolume = config.origVolume ?? 0.15;
   dubVolume = config.dubVolume ?? 1.0;
   autoDuckEnabled = config.autoDuck !== false;
+  autoSpeedEnabled = config.autoSpeed !== false;
+  manualSpeed = clampSpeed(config.dubSpeed ?? 1.0);
+  currentAutoSpeed = autoSpeedEnabled ? 1.0 : manualSpeed;
+  lastReportedSpeed = currentAutoSpeed;
 
   try {
     mediaStream = await navigator.mediaDevices.getUserMedia({
@@ -718,6 +910,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       error: offscreenError,
       startedAt: offscreenStartedAt,
       activeKeyIndex: activeConfig?.activeKeyIndex ?? 0,
+      effectiveSpeed: autoSpeedEnabled ? Math.round(currentAutoSpeed * 20) / 20 : manualSpeed,
     });
     return false;
   } else if (msg.type === 'OFFSCREEN_START') {
@@ -733,6 +926,14 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (typeof msg.origVolume === 'number') baseOrigVolume = msg.origVolume;
     if (typeof msg.dubVolume === 'number') dubVolume = msg.dubVolume;
     if (typeof msg.autoDuck === 'boolean') autoDuckEnabled = msg.autoDuck;
+    if (typeof msg.autoSpeed === 'boolean') autoSpeedEnabled = msg.autoSpeed;
+    if (typeof msg.dubSpeed === 'number') manualSpeed = clampSpeed(msg.dubSpeed);
+    if (!autoSpeedEnabled) {
+      currentAutoSpeed = manualSpeed;
+      maybeReportEffectiveSpeed(manualSpeed, true);
+    } else {
+      maybeReportEffectiveSpeed(currentAutoSpeed, true);
+    }
     applyMonitorGain();
     applyDubGain();
   } else if (msg.type === 'OFFSCREEN_TARGET_LANG') {

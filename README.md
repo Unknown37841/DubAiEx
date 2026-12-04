@@ -37,7 +37,7 @@ Most live dubbing extensions lock you behind strict 30–45 minute limits or rou
 - **No Time Limits:** Session resumption & proactive reconnect (`goAway` handling) keep dubbing smoothly even through multi-hour videos or streams.
 - **Multi-API Key Auto-Failover:** Add multiple Google AI Studio API keys; if one hits a rate/quota limit, DubAiEx automatically switches to the next key without stopping playback.
 - **🎭 Auto Multi-Speaker Voice Matching:** Preserves the original speaker's tone and distinguishes multiple speakers automatically, or choose from 8 preset voices (`🌸 Aoede`, `🎙️ Kore`, `🌷 Leda`, `🌬️ Zephyr`, `⚡ Puck`, `🎩 Charon`, `🐺 Fenrir`, `🏛️ Orus`) with built-in **1-click audio preview**.
-- **Smart Audio Mixer:** Adjust Original Video Volume (`Mute / 15% / 40%` presets), Dubbed Voice Volume (`50%–150%`), and **Auto-dip video during speech** so the dub stays crystal clear.
+- **Smart Audio Mixer & Adaptive Speed (`1x–3x` + `Auto`):** Adjust Original Video Volume (`Mute / 15% / 40%` presets), Dubbed Voice Volume (`50%–150%`), **Auto-dip video during speech**, and **Dubbing Speed (`1x` to `3x`)** with pitch-preserving WSOLA time-stretching. Enable **`Auto`** mode so DubAiEx automatically speeds up smoothly when translation falls behind and eases back to `1x` once caught up — without ever skipping or cutting words!
 - **Live Transcripts & Instant Language Switch:** View real-time translated captions in the popup and switch target languages (`35+` languages) without restarting.
 - **Multilingual UI + RTL Support:** Built-in UI switcher (`EN`, `FA`, `AR`, `TR`, `ES`, `FR`, `DE`, `RU`) with automatic RTL layout for Persian and Arabic.
 - **100% Private:** API keys are stored strictly in `chrome.storage.local` and audio streams directly from your browser to Google (`generativelanguage.googleapis.com`). See [PRIVACY.md](PRIVACY.md).
@@ -48,7 +48,7 @@ Most live dubbing extensions lock you behind strict 30–45 minute limits or rou
 
 ### Step 1: Download DubAiEx
 1. Go to the [**Latest Release**](https://github.com/Unknown37841/DubAiEx/releases/latest) page.
-2. Download **`DubAiEx-v1.2.1.zip`**.
+2. Download **`DubAiEx-v1.3.0.zip`**.
 3. **Extract (Unzip)** the archive into a permanent folder on your computer (for example: `Documents/DubAiEx`).  
    > ⚠️ **Important:** Do not delete this folder after installing — your browser reads the extension directly from it.
 
@@ -110,6 +110,18 @@ Most live dubbing extensions lock you behind strict 30–45 minute limits or rou
 
 ---
 
+## 🔄 How to Update (Without Losing API Keys)
+
+Because unpacked extensions keep your API keys and preferences inside your browser's local storage, updating is fast and keeps everything intact:
+
+1. Download the newest **`DubAiEx-vX.Y.Z.zip`** from [**Releases**](https://github.com/Unknown37841/DubAiEx/releases/latest).
+2. Extract the ZIP and **replace/overwrite** the files inside your **existing** `DubAiEx` folder *(do NOT delete the extension from your browser — keep the same folder path!)*.
+   - *(If you installed via `git clone`, simply run `git pull` inside the folder.)*
+3. Open your browser's extensions page (`chrome://extensions`, `edge://extensions`, `brave://extensions`, or `opera://extensions`).
+4. Click the **Reload (`↻`)** icon on the **DubAiEx** card — the new version number appears immediately and all your API keys remain saved!
+
+---
+
 ## 🛠️ Troubleshooting
 
 - **No sound / Cannot start on current tab:** Chrome extensions cannot capture system pages (`chrome://`, `edge://`, or Chrome Web Store pages). Switch to a normal webpage like YouTube and click Start.
@@ -128,7 +140,7 @@ Most live dubbing extensions lock you behind strict 30–45 minute limits or rou
 - **دوبله همزمان بدون مکث و بدون محدودیت زمانی** (برخلاف اکستنشن‌های پولی ۴۵ دقیقه‌ای)
 - **پشتیبانی از چند API Key همزمان:** اگر یک کلید به محدودیت خورد، خودکار روی کلید بعدی سوییچ می‌کند
 - **حالت خودکار چندگوینده (`🎭 Auto`):** صدای هر گوینده در ویدیو را تشخیص می‌دهد و در ویدیوهای چندنفره برای هر نفر صدای متمایز می‌سازد (+ ۸ صدای آماده همراه با ایموجی و دکمه‌ی پیش‌نمایش صدا)
-- **میکسر هوشمند صدا:** تنظیم مجزای صدای ویدیو و صدای گوینده + کم شدن خودکار صدای ویدیو هنگام دوبله
+- **میکسر هوشمند صدا و سرعت گفتار (`1x` تا `3x` + حالت `Auto`):** تنظیم مجزای صدای ویدیو و صدای گوینده، کم شدن خودکار صدای ویدیو هنگام دوبله، و تنظیم سرعت گفتار گوینده بین ۱ تا ۳ برابر بدون تغییر زیر و بمی صدا! در حالت **`خودکار` (`Auto`)** اگر دوبله از تصویر عقب بیفتد، سرعت به نرمی بالا می‌رود تا بدون جا انداختن یا بریده شدن کلمات به ویدیو برسد.
 - **زیرنویس زنده (Live Transcript)** همراه با کپی سریع
 - **رابط کاربری فارسی کامل (راست‌به‌چپ)** + ۷ زبان دیگر
 
@@ -136,7 +148,7 @@ Most live dubbing extensions lock you behind strict 30–45 minute limits or rou
 
 #### مرحله ۱: دانلود فایل اکستنشن
 1. وارد بخش [**Latest Release**](https://github.com/Unknown37841/DubAiEx/releases/latest) همین صفحه شو.
-2. فایل **`DubAiEx-v1.2.1.zip`** را دانلود کن.
+2. فایل **`DubAiEx-v1.3.0.zip`** را دانلود کن.
 3. فایل زیپ را از حالت فشرده خارج (Extract) کن و در یک پوشه‌ی ثابت (مثلاً `Documents/DubAiEx`) نگه دار (بعد از نصب این پوشه را پاک نکن).
 
 #### مرحله ۲: نصب در مرورگر دلخواه
@@ -160,6 +172,14 @@ Most live dubbing extensions lock you behind strict 30–45 minute limits or rou
 1. یک ویدیو در یوتیوب یا هر سایت دیگری پخش کن.
 2. روی آیکون **DubAiEx** بزن، زبان مقصد (مثلاً فارسی) و صدای دلخواه (`🎭 خودکار`) را انتخاب کن.
 3. دکمه‌ی **شروع دوبله زنده** را بزن و لذت ببر!
+
+### 🔄 آموزش آپدیت کردن اکستنشن (بدون پاک شدن API Keyها)
+برای اینکه هنگام آپدیت کردن به نسخه‌های جدیدتر، کلیدهای API و تنظیماتت پاک نشود:
+1. نسخه‌ی جدید (`DubAiEx-vX.Y.Z.zip`) را از بخش [**Releases**](https://github.com/Unknown37841/DubAiEx/releases/latest) دانلود کن.
+2. فایل‌های داخل زیپ را روی **همان پوشه‌ی قبلی** Extract و جایگزین (**Replace / Overwrite**) کن *(اکستنشن را از مرورگر Remove نکن!)*.
+   - *(اگر با `git clone` نصب کرده‌ای، فقط دستور `git pull` را بزن.)*
+3. وارد صفحه‌ی اکستنشن‌های مرورگرت شو (`chrome://extensions` یا `edge://extensions`).
+4. روی آیکون رفرش (**Reload `↻`**) کنار کارت **DubAiEx** کلیک کن تا نسخه جدید بلافاصله فعال شود!
 
 </div>
 

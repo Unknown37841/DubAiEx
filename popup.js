@@ -22,6 +22,9 @@ const origVolumeEl = document.getElementById('origVolume');
 const origVolumeValEl = document.getElementById('origVolumeVal');
 const dubVolumeEl = document.getElementById('dubVolume');
 const dubVolumeValEl = document.getElementById('dubVolumeVal');
+const dubSpeedEl = document.getElementById('dubSpeed');
+const dubSpeedValEl = document.getElementById('dubSpeedVal');
+const autoSpeedBtn = document.getElementById('autoSpeedBtn');
 const autoDuckEl = document.getElementById('autoDuck');
 const showCaptionsEl = document.getElementById('showCaptions');
 
@@ -48,6 +51,8 @@ let t = getTranslator('en');
 let apiKeys = [];
 let activeKeyIndex = 0;
 let isDubbing = false;
+let autoSpeed = true;
+let liveEffectiveSpeed = 1.0;
 let currentState = 'idle';
 let sessionStartedAt = null;
 let timerInterval = null;
@@ -84,6 +89,7 @@ function applyUiLanguage(lang) {
 
   renderKeyList();
   updateKeySummary();
+  renderSpeedUI();
   refreshStatusLabels();
 }
 
@@ -276,6 +282,8 @@ chrome.storage.local.get(
     'voiceName',
     'origVolume',
     'dubVolume',
+    'dubSpeed',
+    'autoSpeed',
     'autoDuck',
     'showCaptions',
   ],
@@ -308,6 +316,14 @@ chrome.storage.local.get(
       dubVolumeEl.value = res.dubVolume;
       dubVolumeValEl.textContent = `${res.dubVolume}%`;
     }
+    if (res.dubSpeed !== undefined) {
+      const spd = Math.max(1, Math.min(3, Number(res.dubSpeed) || 1));
+      dubSpeedEl.value = spd;
+    }
+    if (res.autoSpeed !== undefined) {
+      autoSpeed = Boolean(res.autoSpeed);
+    }
+    renderSpeedUI();
     if (res.autoDuck !== undefined) {
       autoDuckEl.checked = Boolean(res.autoDuck);
     }
@@ -328,9 +344,34 @@ function saveSettings() {
     voiceName: voiceNameEl.value,
     origVolume: Number(origVolumeEl.value),
     dubVolume: Number(dubVolumeEl.value),
+    dubSpeed: Number(dubSpeedEl.value),
+    autoSpeed,
     autoDuck: autoDuckEl.checked,
     showCaptions: showCaptionsEl.checked,
   });
+}
+
+function formatSpeedNum(val) {
+  return `${Number(val).toFixed(2).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1')}x`;
+}
+
+function renderSpeedUI() {
+  if (autoSpeed) {
+    autoSpeedBtn.classList.add('active');
+    document.querySelectorAll('.preset-btn[data-speed]').forEach((b) => b.classList.remove('active'));
+    if (currentState === 'live' && liveEffectiveSpeed > 1.02) {
+      dubSpeedValEl.textContent = `${t('autoSpeedBtn')} ${formatSpeedNum(liveEffectiveSpeed)}`;
+    } else {
+      dubSpeedValEl.textContent = t('autoSpeedBtn');
+    }
+  } else {
+    autoSpeedBtn.classList.remove('active');
+    const cur = Number(dubSpeedEl.value);
+    dubSpeedValEl.textContent = formatSpeedNum(cur);
+    document.querySelectorAll('.preset-btn[data-speed]').forEach((b) => {
+      b.classList.toggle('active', Math.abs(Number(b.dataset.speed) - cur) < 0.01);
+    });
+  }
 }
 
 function sendMixerUpdate() {
@@ -339,6 +380,8 @@ function sendMixerUpdate() {
     origVolume: Number(origVolumeEl.value) / 100,
     dubVolume: Number(dubVolumeEl.value) / 100,
     autoDuck: autoDuckEl.checked,
+    autoSpeed,
+    dubSpeed: Number(dubSpeedEl.value),
   });
 }
 
@@ -411,6 +454,7 @@ function updateUI(state, errorMsg = '', startedAt = null, captions = null, notic
     updateTimer();
   } else if (state === 'error') {
     isDubbing = false;
+    liveEffectiveSpeed = 1.0;
     sessionStartedAt = null;
     statusPill.classList.add('error');
     if (timerInterval) {
@@ -424,6 +468,7 @@ function updateUI(state, errorMsg = '', startedAt = null, captions = null, notic
     }
   } else {
     isDubbing = false;
+    liveEffectiveSpeed = 1.0;
     sessionStartedAt = null;
     if (timerInterval) {
       clearInterval(timerInterval);
@@ -433,6 +478,7 @@ function updateUI(state, errorMsg = '', startedAt = null, captions = null, notic
   }
 
   refreshStatusLabels();
+  renderSpeedUI();
 
   if (captions !== null) {
     renderCaptions(captions);
@@ -781,7 +827,31 @@ dubVolumeEl.addEventListener('input', () => {
   sendMixerUpdate();
 });
 
-document.querySelectorAll('.preset-btn').forEach((btn) => {
+dubSpeedEl.addEventListener('input', () => {
+  autoSpeed = false;
+  renderSpeedUI();
+  saveSettings();
+  sendMixerUpdate();
+});
+
+autoSpeedBtn.addEventListener('click', () => {
+  autoSpeed = true;
+  renderSpeedUI();
+  saveSettings();
+  sendMixerUpdate();
+});
+
+document.querySelectorAll('.preset-btn[data-speed]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    autoSpeed = false;
+    dubSpeedEl.value = Number(btn.dataset.speed);
+    renderSpeedUI();
+    saveSettings();
+    sendMixerUpdate();
+  });
+});
+
+document.querySelectorAll('.preset-btn[data-vol]').forEach((btn) => {
   btn.addEventListener('click', () => {
     const vol = Number(btn.dataset.vol);
     origVolumeEl.value = vol;
@@ -820,6 +890,9 @@ copyCaptionsBtn.addEventListener('click', async () => {
 
 chrome.runtime.sendMessage({ type: 'GET_STATUS' }, (res) => {
   if (chrome.runtime.lastError || !res) return;
+  if (typeof res.effectiveSpeed === 'number') {
+    liveEffectiveSpeed = res.effectiveSpeed;
+  }
   updateUI(res.state, res.error, res.startedAt, res.captions, res.notice, res.activeKeyIndex);
 });
 
@@ -828,6 +901,11 @@ chrome.runtime.onMessage.addListener((msg) => {
     updateUI(msg.state, msg.error, msg.startedAt, msg.captions, msg.notice, msg.activeKeyIndex);
   } else if (msg.type === 'CAPTIONS_UPDATE') {
     renderCaptions(msg.captions);
+  } else if (msg.type === 'SPEED_UPDATE') {
+    if (typeof msg.effectiveSpeed === 'number') {
+      liveEffectiveSpeed = msg.effectiveSpeed;
+      renderSpeedUI();
+    }
   }
 });
 
@@ -874,6 +952,8 @@ toggleBtn.addEventListener('click', async () => {
       voiceName: voiceNameEl.value,
       origVolume: Number(origVolumeEl.value) / 100,
       dubVolume: Number(dubVolumeEl.value) / 100,
+      dubSpeed: Number(dubSpeedEl.value),
+      autoSpeed,
       autoDuck: autoDuckEl.checked,
       showCaptions: showCaptionsEl.checked,
     },
