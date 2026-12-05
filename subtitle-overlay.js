@@ -3,10 +3,13 @@
   window.__dubaiexSubtitleOverlayLoaded = true;
 
   const RTL_LANGS = new Set(['fa', 'ar', 'he', 'ur', 'sd']);
-  const MAX_CUE_CHARS = 96;
-  const MIN_SENTENCE_FLIP_CHARS = 18;
-  const LINE_RESET_GAP_MS = 2200;
-  const AUTO_HIDE_MS = 6000;
+  const LINE_MAX_CHARS = 64;
+  const MIN_SENTENCE_BREAK = 16;
+  const LINE_RESET_GAP_MS = 4500;
+  const LONG_SILENCE_MS = 11000;
+  const PREV_LINE_EXPIRE_MS = 14000;
+  const SENTENCE_PAUSE_MS = 950;
+  const AUTO_HIDE_MS = 7500;
   const FONT_MAP = {
     default: '"Inter", "Vazirmatn", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
     tahoma: 'Tahoma, "Vazirmatn", Arial, sans-serif',
@@ -23,6 +26,8 @@
     bgOpacity: 72,
     position: 'bottom', // 'bottom' | 'top'
     outline: true,
+    displayMode: 'rolling', // 'rolling' | 'sentence'
+    align: 'start', // 'start' | 'center'
     dualSubtitles: false,
     sub2FontFamily: 'inherit',
     sub2FontSize: 16,
@@ -33,12 +38,21 @@
     sourceLangCode: 'auto',
   };
 
+  function createCueState() {
+    return {
+      prevLine: '',
+      currLine: '',
+      pending: '',
+      flushTimer: null,
+      prevAt: 0,
+      lastAt: 0,
+    };
+  }
+
   let isActive = false;
   let customOffset = null; // { leftPercent, topPercent } when dragged
-  let transText = '';
-  let sourceText = '';
-  let lastTransAt = 0;
-  let lastSourceAt = 0;
+  let transCue = createCueState();
+  let sourceCue = createCueState();
   let fadeTimer = null;
 
   // Build isolated Shadow DOM host
@@ -55,7 +69,7 @@
       position: fixed;
       left: 50%;
       transform: translateX(-50%);
-      max-width: min(84vw, 760px);
+      max-width: min(86vw, 760px);
       min-width: 160px;
       pointer-events: none;
       cursor: default;
@@ -80,11 +94,11 @@
     .box {
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 6px;
       padding: 10px 18px;
       border-radius: 12px;
-      text-align: center;
-      line-height: 1.45;
+      text-align: start;
+      line-height: 1.48;
       font-weight: 600;
       box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
       backdrop-filter: blur(6px);
@@ -93,21 +107,31 @@
       overflow-wrap: break-word;
     }
     .source-line {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
       font-size: 16px;
       font-weight: 500;
       opacity: 0.85;
       color: #e2e8f0;
       text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
       unicode-bidi: plaintext;
-      text-wrap: balance;
     }
     .source-line:empty {
       display: none;
     }
     .trans-line {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
       text-shadow: 0 2px 6px rgba(0, 0, 0, 0.96), 0 0 2px rgba(0, 0, 0, 0.9);
       unicode-bidi: plaintext;
-      text-wrap: balance;
+    }
+    .cue-prev {
+      opacity: 0.84;
+    }
+    .cue-curr {
+      opacity: 1;
     }
   `;
 
@@ -210,11 +234,16 @@
 
     box.style.flexDirection = styleConfig.sub2Order === 'trans-top' ? 'column-reverse' : 'column';
 
+    const isCenterAlign = styleConfig.align === 'center';
+    wrap.style.width = isCenterAlign ? '' : 'min(78vw, 660px)';
+    box.style.textAlign = isCenterAlign ? 'center' : 'start';
+    box.style.alignItems = isCenterAlign ? 'center' : 'stretch';
+
     const isRtl = RTL_LANGS.has((styleConfig.targetLangCode || '').split('-')[0]);
     transLineEl.dir = isRtl ? 'rtl' : 'ltr';
     const srcRtl = RTL_LANGS.has((styleConfig.sourceLangCode || '').split('-')[0]);
     sourceLineEl.dir = styleConfig.sourceLangCode && styleConfig.sourceLangCode !== 'auto' ? (srcRtl ? 'rtl' : 'ltr') : 'auto';
-    sourceLineEl.style.display = styleConfig.dualSubtitles ? '' : 'none';
+    sourceLineEl.style.display = styleConfig.dualSubtitles ? 'flex' : 'none';
 
     if (customOffset) {
       wrap.style.left = `${customOffset.leftPercent}%`;
@@ -255,10 +284,22 @@
     }
   }
 
+  function resetCueState(cue) {
+    if (cue.flushTimer) {
+      clearTimeout(cue.flushTimer);
+      cue.flushTimer = null;
+    }
+    cue.prevLine = '';
+    cue.currLine = '';
+    cue.pending = '';
+    cue.prevAt = 0;
+    cue.lastAt = 0;
+  }
+
   function teardownOverlay() {
     isActive = false;
-    transText = '';
-    sourceText = '';
+    resetCueState(transCue);
+    resetCueState(sourceCue);
     transLineEl.textContent = '';
     sourceLineEl.textContent = '';
     clearFadeTimers();
@@ -283,71 +324,186 @@
     }, AUTO_HIDE_MS);
   }
 
-  function clampCueCleanly(text) {
-    if (text.length <= MAX_CUE_CHARS) return text;
-    // Prefer keeping the latest sentence if a giant chunk arrives at once
-    const sentenceMatch = text.match(/^(?:.+[.!?؟…]\s+)(.+)$/);
-    if (sentenceMatch && sentenceMatch[1].length <= MAX_CUE_CHARS) {
-      return sentenceMatch[1].trim();
-    }
-    const tail = text.slice(-MAX_CUE_CHARS);
-    const spaceIdx = tail.indexOf(' ');
-    return spaceIdx > 0 && spaceIdx < 32 ? tail.slice(spaceIdx + 1) : tail;
+  function joinTokenWithSpacing(existing, rawIncoming) {
+    const clean = String(rawIncoming || '').trim();
+    if (!clean) return existing;
+    const suffix = /\s$/.test(rawIncoming) ? ' ' : '';
+    const trimmed = existing.trimEnd();
+    if (!trimmed) return clean + suffix;
+
+    const startsWithPunct = /^[.,!?;:،؛؟…]/.test(clean);
+    const prevEndedSpace = /\s$/.test(existing);
+    const hasLeadingSpace = /^\s/.test(rawIncoming);
+    const prevEndedPunct = /[.!?؟،؛,:]$/.test(trimmed);
+    const needsSpace = !startsWithPunct && (prevEndedSpace || hasLeadingSpace || prevEndedPunct);
+    return (needsSpace ? `${trimmed} ${clean}` : `${trimmed}${clean}`) + suffix;
   }
 
-  function updateCueText(existing, incoming, lastTime) {
-    const raw = String(incoming || '');
+  function splitAtWordLimit(text, limit) {
+    const clean = text.trim();
+    if (clean.length <= limit) return [clean, ''];
+    const cut = clean.lastIndexOf(' ', limit);
+    if (cut > Math.floor(limit * 0.4)) {
+      return [clean.slice(0, cut).trim(), clean.slice(cut + 1).trim()];
+    }
+    return [clean.slice(0, limit).trim(), clean.slice(limit).trim()];
+  }
+
+  function promoteLine(cue, lineText, now) {
+    const clean = lineText.trim();
+    if (!clean) return;
+    cue.prevLine = clean;
+    cue.prevAt = now;
+  }
+
+  function pushRollingToken(cue, rawIncoming) {
+    const raw = String(rawIncoming || '');
     const clean = raw.trim();
-    if (!clean) return existing;
+    if (!clean) return;
 
-    const suffix = /\s$/.test(raw) ? ' ' : '';
-    const trimmedExisting = existing.trimEnd();
     const now = Date.now();
-    if (!trimmedExisting || now - lastTime > LINE_RESET_GAP_MS) {
-      return clampCueCleanly(clean) + suffix;
-    }
+    const suffix = /\s$/.test(raw) ? ' ' : '';
 
-    const isPunctOnly = /^[.,!?;:،؛؟…]+$/.test(clean);
+    if (cue.lastAt && now - cue.lastAt > LONG_SILENCE_MS) {
+      cue.prevLine = '';
+      cue.currLine = '';
+      cue.prevAt = 0;
+    } else if (cue.currLine.trim() && cue.lastAt && now - cue.lastAt > LINE_RESET_GAP_MS) {
+      promoteLine(cue, cue.currLine, cue.lastAt);
+      cue.currLine = '';
+    }
+    cue.lastAt = now;
+
+    const trimmedCurr = cue.currLine.trimEnd();
     const startsWithPunct = /^[.,!?;:،؛؟…]/.test(clean);
+    const isPunctOnly = /^[.,!?;:،؛؟…]+$/.test(clean);
 
-    // If the previous cue already finished a complete sentence, keep it steady until
-    // the new sentence begins, then flip cleanly to a fresh cue (standard player style).
-    if (!startsWithPunct && trimmedExisting.length >= MIN_SENTENCE_FLIP_CHARS && /[.!?؟…]$/.test(trimmedExisting)) {
-      return clampCueCleanly(clean) + suffix;
+    // If current line finished a sentence, move it up to prevLine so user can finish
+    // reading it comfortably, and start the new sentence cleanly on the bottom line.
+    if (trimmedCurr && !startsWithPunct && trimmedCurr.length >= MIN_SENTENCE_BREAK && /[.!?؟…]$/.test(trimmedCurr)) {
+      promoteLine(cue, trimmedCurr, now);
+      const [first, rest] = splitAtWordLimit(clean, LINE_MAX_CHARS);
+      if (rest) {
+        promoteLine(cue, first, now);
+        cue.currLine = rest + suffix;
+      } else {
+        cue.currLine = first + suffix;
+      }
+      return;
     }
 
-    const prevEndedSpace = /\s$/.test(existing);
-    const hasLeadingSpace = /^\s/.test(raw);
-    const prevEndedPunct = /[.!?؟،؛,:]$/.test(trimmedExisting);
-    const needsSpace = !startsWithPunct && (prevEndedSpace || hasLeadingSpace || prevEndedPunct);
-    const joined = needsSpace ? `${trimmedExisting} ${clean}` : `${trimmedExisting}${clean}`;
-
-    if (joined.length <= MAX_CUE_CHARS) {
-      return joined + suffix;
+    const joined = joinTokenWithSpacing(cue.currLine, raw);
+    const trimmedJoined = joined.trimEnd();
+    if (trimmedJoined.length <= LINE_MAX_CHARS) {
+      cue.currLine = joined;
+      return;
     }
 
-    // Cue exceeded 2 lines: flip cleanly instead of sliding character-by-character.
-    // First check if an earlier sentence boundary exists inside `trimmedExisting`.
-    const sentBreak = Math.max(
-      trimmedExisting.lastIndexOf('. '),
-      trimmedExisting.lastIndexOf('! '),
-      trimmedExisting.lastIndexOf('? '),
-      trimmedExisting.lastIndexOf('؟ ')
-    );
-    if (sentBreak > 0) {
-      const remainder = trimmedExisting.slice(sentBreak + 2).trim();
-      if (remainder) {
-        const nextJoined = needsSpace ? `${remainder} ${clean}` : `${remainder}${clean}`;
-        if (nextJoined.length <= MAX_CUE_CHARS) {
-          return nextJoined + suffix;
-        }
+    if (isPunctOnly && trimmedCurr) {
+      cue.currLine = trimmedCurr + clean + suffix;
+      return;
+    }
+
+    // Current line filled (~64 chars): move it up to prevLine, start fresh below!
+    if (trimmedCurr) {
+      promoteLine(cue, trimmedCurr, now);
+      cue.currLine = '';
+      const [first, rest] = splitAtWordLimit(clean, LINE_MAX_CHARS);
+      if (rest) {
+        promoteLine(cue, first, now);
+        cue.currLine = rest + suffix;
+      } else {
+        cue.currLine = first + suffix;
+      }
+    } else {
+      const [first, rest] = splitAtWordLimit(trimmedJoined, LINE_MAX_CHARS);
+      if (rest) {
+        promoteLine(cue, first, now);
+        cue.currLine = rest + suffix;
+      } else {
+        cue.currLine = first + suffix;
       }
     }
+  }
 
-    if (isPunctOnly) {
-      return trimmedExisting + suffix;
+  function flushPendingSentence(cue) {
+    if (cue.flushTimer) {
+      clearTimeout(cue.flushTimer);
+      cue.flushTimer = null;
     }
-    return clampCueCleanly(clean) + suffix;
+    const text = cue.pending.trim();
+    cue.pending = '';
+    if (!text) return false;
+
+    const now = Date.now();
+    if (cue.lastAt && now - cue.lastAt > LONG_SILENCE_MS) {
+      cue.prevLine = '';
+      cue.currLine = '';
+      cue.prevAt = 0;
+    } else if (cue.currLine.trim()) {
+      promoteLine(cue, cue.currLine, cue.lastAt || now);
+    }
+
+    let remaining = text;
+    while (remaining.length > LINE_MAX_CHARS) {
+      const [first, rest] = splitAtWordLimit(remaining, LINE_MAX_CHARS);
+      promoteLine(cue, first, now);
+      remaining = rest;
+    }
+    cue.currLine = remaining;
+    cue.lastAt = now;
+    return true;
+  }
+
+  function pushSentenceToken(cue, rawIncoming) {
+    const clean = String(rawIncoming || '').trim();
+    if (!clean) return false;
+
+    if (cue.flushTimer) {
+      clearTimeout(cue.flushTimer);
+      cue.flushTimer = null;
+    }
+    cue.pending = joinTokenWithSpacing(cue.pending, rawIncoming);
+    const trimmedPending = cue.pending.trimEnd();
+
+    // Flush immediately if a sentence completed or pending reached 1-2 lines
+    if (
+      (trimmedPending.length >= MIN_SENTENCE_BREAK && /[.!?؟…]$/.test(trimmedPending)) ||
+      trimmedPending.length >= LINE_MAX_CHARS * 1.4
+    ) {
+      return flushPendingSentence(cue);
+    }
+
+    cue.flushTimer = setTimeout(() => {
+      cue.flushTimer = null;
+      if (isActive && flushPendingSentence(cue)) {
+        renderSubtitleText();
+      }
+    }, SENTENCE_PAUSE_MS);
+    return false;
+  }
+
+  function hasCueContent(cue) {
+    return Boolean(cue.prevLine.trim() || cue.currLine.trim());
+  }
+
+  function renderCueInto(containerEl, cue, now) {
+    containerEl.textContent = '';
+    const showPrev = cue.prevLine.trim() && (!cue.prevAt || now - cue.prevAt < PREV_LINE_EXPIRE_MS);
+    const curr = cue.currLine.trim();
+
+    if (showPrev) {
+      const prevEl = document.createElement('div');
+      prevEl.className = 'cue-prev';
+      prevEl.textContent = cue.prevLine.trim();
+      containerEl.appendChild(prevEl);
+    }
+    if (curr) {
+      const currEl = document.createElement('div');
+      currEl.className = 'cue-curr';
+      currEl.textContent = curr;
+      containerEl.appendChild(currEl);
+    }
   }
 
   function renderSubtitleText() {
@@ -355,9 +511,8 @@
       if (!chrome.runtime?.id) teardownOverlay();
       return;
     }
-    const cleanTrans = transText.trim();
-    const cleanSource = sourceText.trim();
-    const hasContent = Boolean(cleanTrans || (styleConfig.dualSubtitles && cleanSource));
+    const now = Date.now();
+    const hasContent = Boolean(hasCueContent(transCue) || (styleConfig.dualSubtitles && hasCueContent(sourceCue)));
     if (!hasContent) {
       unmountOverlay();
       return;
@@ -366,8 +521,12 @@
     clearFadeTimers();
     wrap.classList.add('visible');
 
-    transLineEl.textContent = cleanTrans;
-    sourceLineEl.textContent = styleConfig.dualSubtitles ? cleanSource : '';
+    renderCueInto(transLineEl, transCue, now);
+    if (styleConfig.dualSubtitles) {
+      renderCueInto(sourceLineEl, sourceCue, now);
+    } else {
+      sourceLineEl.textContent = '';
+    }
 
     wrap.classList.add('shown');
     scheduleFadeOut();
@@ -427,7 +586,7 @@
       unmountOverlay();
       return;
     }
-    if (transText || (styleConfig.dualSubtitles && sourceText)) {
+    if (hasCueContent(transCue) || (styleConfig.dualSubtitles && hasCueContent(sourceCue))) {
       renderSubtitleText();
     } else if (!wrap.classList.contains('shown')) {
       unmountOverlay();
@@ -446,7 +605,7 @@
         styleConfig = { ...styleConfig, ...msg.style };
       }
       applyStyles();
-      if (transText || (styleConfig.dualSubtitles && sourceText)) {
+      if (hasCueContent(transCue) || (styleConfig.dualSubtitles && hasCueContent(sourceCue))) {
         renderSubtitleText();
       } else if (msg.hintText) {
         if (ensureMounted()) {
@@ -468,19 +627,20 @@
         customOffset = null; // Snap back cleanly when user clicks Top/Bottom preset or Reset
       }
       applyStyles();
-      if (isActive && (transText || (styleConfig.dualSubtitles && sourceText))) {
+      if (isActive && (hasCueContent(transCue) || (styleConfig.dualSubtitles && hasCueContent(sourceCue)))) {
         renderSubtitleText();
       }
     } else if (msg.type === 'SUBTITLE_TEXT') {
       if (!isActive) return;
-      if (msg.kind === 'source') {
-        sourceText = updateCueText(sourceText, msg.text || '', lastSourceAt);
-        lastSourceAt = Date.now();
+      const cue = msg.kind === 'source' ? sourceCue : transCue;
+      if (styleConfig.displayMode === 'sentence') {
+        if (pushSentenceToken(cue, msg.text || '')) {
+          renderSubtitleText();
+        }
       } else {
-        transText = updateCueText(transText, msg.text || '', lastTransAt);
-        lastTransAt = Date.now();
+        pushRollingToken(cue, msg.text || '');
+        renderSubtitleText();
       }
-      renderSubtitleText();
     } else if (msg.type === 'SUBTITLE_HIDE') {
       teardownOverlay();
     }

@@ -1,4 +1,4 @@
-// popup.js — DubAiEx v1.5.1 Popup Controller
+// popup.js — DubAiEx v1.5.2 Popup Controller
 (() => {
   'use strict';
 
@@ -64,6 +64,8 @@
     subBgOpacityVal: $('subBgOpacityVal'),
     subColorPicker: $('subColorPicker'),
     subBgColorPicker: $('subBgColorPicker'),
+    subDisplayMode: $('subDisplayMode'),
+    subAlign: $('subAlign'),
     posBottomBtn: $('posBottomBtn'),
     posTopBtn: $('posTopBtn'),
     resetSubPosBtn: $('resetSubPosBtn'),
@@ -110,6 +112,8 @@
     subTextColor: '#ffffff',
     subPosition: 'bottom',
     subOutline: true,
+    subDisplayMode: 'rolling',
+    subAlign: 'start',
     dualSubtitles: false,
     sub2FontFamily: 'inherit',
     sub2FontSize: 16,
@@ -249,6 +253,8 @@
       bgOpacity: state.subBgOpacity,
       position: state.subPosition,
       outline: state.subOutline,
+      displayMode: state.subDisplayMode,
+      align: state.subAlign,
       dualSubtitles: state.dualSubtitles,
       sub2FontFamily: state.sub2FontFamily,
       sub2FontSize: state.sub2FontSize,
@@ -420,6 +426,8 @@
       : 'none';
 
     els.subPreviewBox.style.background = hexToRgba(state.subBgColor, alpha.toFixed(2));
+    els.subPreviewBox.style.textAlign = state.subAlign === 'center' ? 'center' : 'start';
+    els.subPreviewBox.style.alignItems = state.subAlign === 'center' ? 'center' : 'stretch';
     els.subPreviewBox.style.flexDirection =
       state.sub2Order === 'trans-top' ? 'column-reverse' : 'column';
 
@@ -926,6 +934,16 @@
       pushSubtitleStyle();
     });
 
+    els.subDisplayMode?.addEventListener('change', (e) => {
+      saveStorage({ subDisplayMode: e.target.value });
+      pushSubtitleStyle();
+    });
+
+    els.subAlign?.addEventListener('change', (e) => {
+      saveStorage({ subAlign: e.target.value });
+      pushSubtitleStyle();
+    });
+
     els.sub2FontFamily?.addEventListener('change', (e) => {
       saveStorage({ sub2FontFamily: e.target.value });
       pushSubtitleStyle();
@@ -1015,6 +1033,8 @@
       if (els.subBgColorPicker) els.subBgColorPicker.value = state.subBgColor || '#080c18';
       if (els.dualSubtitles) els.dualSubtitles.checked = Boolean(state.dualSubtitles);
       if (els.subOutline) els.subOutline.checked = state.subOutline !== false;
+      if (els.subDisplayMode) els.subDisplayMode.value = state.subDisplayMode || 'rolling';
+      if (els.subAlign) els.subAlign.value = state.subAlign || 'start';
       if (els.sub2FontFamily) els.sub2FontFamily.value = state.sub2FontFamily || 'inherit';
       if (els.sub2FontSize) els.sub2FontSize.value = state.sub2FontSize;
       if (els.sub2ColorPicker) els.sub2ColorPicker.value = state.sub2TextColor || '#e2e8f0';
