@@ -3,9 +3,10 @@
   window.__dubaiexSubtitleOverlayLoaded = true;
 
   const RTL_LANGS = new Set(['fa', 'ar', 'he', 'ur', 'sd']);
-  const MAX_LINE_CHARS = 180;
+  const MAX_CUE_CHARS = 96;
+  const MIN_SENTENCE_FLIP_CHARS = 18;
   const LINE_RESET_GAP_MS = 2200;
-  const AUTO_HIDE_MS = 5500;
+  const AUTO_HIDE_MS = 6000;
   const FONT_MAP = {
     default: '"Inter", "Vazirmatn", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
     tahoma: 'Tahoma, "Vazirmatn", Arial, sans-serif',
@@ -54,8 +55,8 @@
       position: fixed;
       left: 50%;
       transform: translateX(-50%);
-      max-width: min(86vw, 920px);
-      min-width: 180px;
+      max-width: min(84vw, 760px);
+      min-width: 160px;
       pointer-events: none;
       cursor: default;
       user-select: none;
@@ -98,6 +99,7 @@
       color: #e2e8f0;
       text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
       unicode-bidi: plaintext;
+      text-wrap: balance;
     }
     .source-line:empty {
       display: none;
@@ -105,6 +107,7 @@
     .trans-line {
       text-shadow: 0 2px 6px rgba(0, 0, 0, 0.96), 0 0 2px rgba(0, 0, 0, 0.9);
       unicode-bidi: plaintext;
+      text-wrap: balance;
     }
   `;
 
@@ -280,24 +283,71 @@
     }, AUTO_HIDE_MS);
   }
 
-  function smartAppend(existing, incoming, lastTime) {
-    const clean = incoming.trim();
+  function clampCueCleanly(text) {
+    if (text.length <= MAX_CUE_CHARS) return text;
+    // Prefer keeping the latest sentence if a giant chunk arrives at once
+    const sentenceMatch = text.match(/^(?:.+[.!?؟…]\s+)(.+)$/);
+    if (sentenceMatch && sentenceMatch[1].length <= MAX_CUE_CHARS) {
+      return sentenceMatch[1].trim();
+    }
+    const tail = text.slice(-MAX_CUE_CHARS);
+    const spaceIdx = tail.indexOf(' ');
+    return spaceIdx > 0 && spaceIdx < 32 ? tail.slice(spaceIdx + 1) : tail;
+  }
+
+  function updateCueText(existing, incoming, lastTime) {
+    const raw = String(incoming || '');
+    const clean = raw.trim();
     if (!clean) return existing;
 
+    const suffix = /\s$/.test(raw) ? ' ' : '';
+    const trimmedExisting = existing.trimEnd();
     const now = Date.now();
-    let base = now - lastTime > LINE_RESET_GAP_MS ? '' : existing;
-
-    if (!base) return clean;
-
-    const noSpaceBefore = /^[.,!?;:،؛؟]/.test(clean);
-    const joined = noSpaceBefore ? `${base}${clean}` : `${base} ${clean}`;
-    if (joined.length > MAX_LINE_CHARS) {
-      // Keep the most recent tail around sentence boundary or word boundary
-      const trimmed = joined.slice(-MAX_LINE_CHARS);
-      const firstSpace = trimmed.indexOf(' ');
-      return firstSpace > 0 && firstSpace < 30 ? trimmed.slice(firstSpace + 1) : trimmed;
+    if (!trimmedExisting || now - lastTime > LINE_RESET_GAP_MS) {
+      return clampCueCleanly(clean) + suffix;
     }
-    return joined;
+
+    const isPunctOnly = /^[.,!?;:،؛؟…]+$/.test(clean);
+    const startsWithPunct = /^[.,!?;:،؛؟…]/.test(clean);
+
+    // If the previous cue already finished a complete sentence, keep it steady until
+    // the new sentence begins, then flip cleanly to a fresh cue (standard player style).
+    if (!startsWithPunct && trimmedExisting.length >= MIN_SENTENCE_FLIP_CHARS && /[.!?؟…]$/.test(trimmedExisting)) {
+      return clampCueCleanly(clean) + suffix;
+    }
+
+    const prevEndedSpace = /\s$/.test(existing);
+    const hasLeadingSpace = /^\s/.test(raw);
+    const prevEndedPunct = /[.!?؟،؛,:]$/.test(trimmedExisting);
+    const needsSpace = !startsWithPunct && (prevEndedSpace || hasLeadingSpace || prevEndedPunct);
+    const joined = needsSpace ? `${trimmedExisting} ${clean}` : `${trimmedExisting}${clean}`;
+
+    if (joined.length <= MAX_CUE_CHARS) {
+      return joined + suffix;
+    }
+
+    // Cue exceeded 2 lines: flip cleanly instead of sliding character-by-character.
+    // First check if an earlier sentence boundary exists inside `trimmedExisting`.
+    const sentBreak = Math.max(
+      trimmedExisting.lastIndexOf('. '),
+      trimmedExisting.lastIndexOf('! '),
+      trimmedExisting.lastIndexOf('? '),
+      trimmedExisting.lastIndexOf('؟ ')
+    );
+    if (sentBreak > 0) {
+      const remainder = trimmedExisting.slice(sentBreak + 2).trim();
+      if (remainder) {
+        const nextJoined = needsSpace ? `${remainder} ${clean}` : `${remainder}${clean}`;
+        if (nextJoined.length <= MAX_CUE_CHARS) {
+          return nextJoined + suffix;
+        }
+      }
+    }
+
+    if (isPunctOnly) {
+      return trimmedExisting + suffix;
+    }
+    return clampCueCleanly(clean) + suffix;
   }
 
   function renderSubtitleText() {
@@ -305,7 +355,9 @@
       if (!chrome.runtime?.id) teardownOverlay();
       return;
     }
-    const hasContent = Boolean(transText || (styleConfig.dualSubtitles && sourceText));
+    const cleanTrans = transText.trim();
+    const cleanSource = sourceText.trim();
+    const hasContent = Boolean(cleanTrans || (styleConfig.dualSubtitles && cleanSource));
     if (!hasContent) {
       unmountOverlay();
       return;
@@ -314,8 +366,8 @@
     clearFadeTimers();
     wrap.classList.add('visible');
 
-    transLineEl.textContent = transText;
-    sourceLineEl.textContent = styleConfig.dualSubtitles ? sourceText : '';
+    transLineEl.textContent = cleanTrans;
+    sourceLineEl.textContent = styleConfig.dualSubtitles ? cleanSource : '';
 
     wrap.classList.add('shown');
     scheduleFadeOut();
@@ -422,10 +474,10 @@
     } else if (msg.type === 'SUBTITLE_TEXT') {
       if (!isActive) return;
       if (msg.kind === 'source') {
-        sourceText = smartAppend(sourceText, msg.text || '', lastSourceAt);
+        sourceText = updateCueText(sourceText, msg.text || '', lastSourceAt);
         lastSourceAt = Date.now();
       } else {
-        transText = smartAppend(transText, msg.text || '', lastTransAt);
+        transText = updateCueText(transText, msg.text || '', lastTransAt);
         lastTransAt = Date.now();
       }
       renderSubtitleText();

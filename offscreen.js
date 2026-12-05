@@ -734,12 +734,12 @@ function openWebSocket(config) {
       const serverContent = msg.serverContent ?? msg.server_content;
       const inTrans = serverContent?.inputTranscription ?? serverContent?.input_transcription;
       if (inTrans?.text && inTrans.text.trim()) {
-        reportSourceCaption(inTrans.text.trim());
+        reportSourceCaption(inTrans.text);
       }
 
       const outTrans = serverContent?.outputTranscription ?? serverContent?.output_transcription;
       if (outTrans?.text && outTrans.text.trim()) {
-        reportCaption(outTrans.text.trim());
+        reportCaption(outTrans.text);
       }
 
       if (audioOutputEnabled) {

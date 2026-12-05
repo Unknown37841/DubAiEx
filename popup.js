@@ -1,4 +1,4 @@
-// popup.js — DubAiEx v1.5.0 Popup Controller
+// popup.js — DubAiEx v1.5.1 Popup Controller
 (() => {
   'use strict';
 
@@ -531,7 +531,7 @@
   }
 
   function formatCaptions(captions) {
-    if (Array.isArray(captions)) return captions.join(' ').trim();
+    if (Array.isArray(captions)) return captions.join('').replace(/\s+/g, ' ').trim();
     return typeof captions === 'string' ? captions.trim() : '';
   }
 
