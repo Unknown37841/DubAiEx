@@ -8,8 +8,8 @@ class DubPlaybackProcessor extends AudioWorkletProcessor {
     this.available = 0;
 
     this.playing = false;
-    this.prebufferSamples = Math.round(24000 * 0.06); // 60ms default
-    this.rebufferSamples = Math.round(24000 * 0.06);
+    this.prebufferSamples = Math.round(24000 * 0.14); // 140ms default
+    this.rebufferSamples = Math.round(24000 * 0.14);
     this.fadeGain = 0;
     this.fadeStep = 1 / 128; // ~5.3ms smooth fade to eliminate clicks
     this.reportCounter = 0;

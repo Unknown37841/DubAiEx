@@ -125,22 +125,37 @@ async function ensureOverlayOnTab(tabId, style) {
   if (!tabId) return;
   try {
     if (chrome.scripting?.executeScript) {
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        files: ['subtitle-overlay.js'],
-      });
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId, allFrames: true },
+          files: ['subtitle-overlay.js'],
+        });
+      } catch {
+        await chrome.scripting.executeScript({
+          target: { tabId },
+          files: ['subtitle-overlay.js'],
+        });
+      }
     }
     await chrome.tabs.sendMessage(tabId, {
       type: 'SUBTITLE_SHOW',
       style: style || currentSubtitleStyle || undefined,
+      hintText: 'DubAiEx Subtitles Ready',
     });
   } catch {}
 }
 
 async function hideOverlayOnTab(tabId) {
-  if (!tabId) return;
+  let targetId = tabId;
+  if (!targetId) {
+    try {
+      const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+      targetId = active?.id || null;
+    } catch {}
+  }
+  if (!targetId) return;
   try {
-    await chrome.tabs.sendMessage(tabId, { type: 'SUBTITLE_HIDE' });
+    await chrome.tabs.sendMessage(targetId, { type: 'SUBTITLE_HIDE' });
   } catch {}
 }
 
@@ -215,9 +230,18 @@ function setStatus(state, error = '') {
   broadcastStatus();
 }
 
+let hydrationPromise = null;
+
+async function ensureHydrated() {
+  if (!hydrationPromise) {
+    hydrationPromise = hydrateSessionState();
+  }
+  await hydrationPromise;
+}
+
 // Re-sync badge when service worker wakes up
 (async () => {
-  await hydrateSessionState();
+  await ensureHydrated();
   if (await hasOffscreenDocument()) {
     const live = await queryOffscreenState();
     if (live && live.state) {
@@ -236,6 +260,12 @@ function setStatus(state, error = '') {
     updateActionBadge(currentState);
   }
 })();
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.status === 'complete' && activeTabId !== null && tabId === activeTabId && subtitlesEnabled) {
+    ensureOverlayOnTab(tabId, currentSubtitleStyle);
+  }
+});
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (activeTabId !== null && tabId === activeTabId) {
@@ -296,7 +326,7 @@ async function startCaptureSession(tabId, config, subtitleStyle) {
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === 'GET_STATUS') {
     (async () => {
-      await hydrateSessionState();
+      await ensureHydrated();
       const hasDoc = await hasOffscreenDocument();
       let liveSpeed = null;
 
@@ -342,7 +372,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.type === 'OFFSCREEN_STATUS') {
-    if (msg.state === 'error' && activeTabId) {
+    if ((msg.state === 'error' || msg.state === 'idle') && activeTabId) {
       hideOverlayOnTab(activeTabId);
     }
     setStatus(msg.state, msg.error || '');
@@ -373,22 +403,26 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.type === 'OFFSCREEN_SOURCE_TEXT') {
-    if (msg.text) {
-      sendSubtitleToActiveTab('source', msg.text);
-    }
+    ensureHydrated().then(() => {
+      if (msg.text) {
+        sendSubtitleToActiveTab('source', msg.text);
+      }
+    });
     return false;
   }
 
   if (msg.type === 'OFFSCREEN_CAPTION') {
-    if (msg.text) {
-      captionChunks.push(msg.text);
-      if (captionChunks.length > MAX_CAPTION_CHUNKS) {
-        captionChunks = captionChunks.slice(-MAX_CAPTION_CHUNKS);
+    ensureHydrated().then(() => {
+      if (msg.text) {
+        captionChunks.push(msg.text);
+        if (captionChunks.length > MAX_CAPTION_CHUNKS) {
+          captionChunks = captionChunks.slice(-MAX_CAPTION_CHUNKS);
+        }
+        saveSessionState();
+        chrome.runtime.sendMessage({ type: 'CAPTIONS_UPDATE', captions: captionChunks }).catch(() => {});
+        sendSubtitleToActiveTab('translation', msg.text);
       }
-      saveSessionState();
-      chrome.runtime.sendMessage({ type: 'CAPTIONS_UPDATE', captions: captionChunks }).catch(() => {});
-      sendSubtitleToActiveTab('translation', msg.text);
-    }
+    });
     return false;
   }
 
@@ -407,6 +441,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === 'SET_MODE') {
     (async () => {
       try {
+        await ensureHydrated();
         const nextDub = Boolean(msg.dubbingEnabled);
         const nextSub = Boolean(msg.subtitlesEnabled);
         if (msg.subtitleStyle) currentSubtitleStyle = msg.subtitleStyle;
@@ -438,6 +473,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
         dubbingEnabled = nextDub;
         subtitlesEnabled = nextSub;
+        if (!activeTabId) activeTabId = msg.tabId;
 
         if (subtitlesEnabled) {
           await ensureOverlayOnTab(activeTabId, currentSubtitleStyle);
@@ -460,6 +496,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         broadcastStatus();
         sendResponse({ ok: true });
       } catch (err) {
+        activeTabId = null;
+        await stopAndCloseOffscreen();
         setStatus('error', err.message || 'Failed to update mode.');
         sendResponse({ ok: false, error: err.message });
       }
@@ -484,7 +522,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.type === 'UPDATE_SUBTITLE_STYLE') {
-    currentSubtitleStyle = msg.style;
+    const cleanStyle = { ...(msg.style || {}) };
+    delete cleanStyle.resetPosition;
+    currentSubtitleStyle = cleanStyle;
     saveSessionState();
     if (subtitlesEnabled && activeTabId !== null) {
       try {
@@ -561,7 +601,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     chrome.runtime
       .sendMessage({
         type: 'OFFSCREEN_CAPTIONS_TOGGLE',
-        enabled: msg.enabled,
+        enabled: Boolean(msg.showCaptions ?? msg.enabled),
       })
       .catch(() => {});
     return false;

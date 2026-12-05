@@ -6,13 +6,28 @@
   const MAX_LINE_CHARS = 180;
   const LINE_RESET_GAP_MS = 2200;
   const AUTO_HIDE_MS = 5500;
+  const FONT_MAP = {
+    default: '"Inter", "Vazirmatn", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+    tahoma: 'Tahoma, "Vazirmatn", Arial, sans-serif',
+    arial: 'Arial, Helvetica, "Vazirmatn", sans-serif',
+    serif: 'Georgia, "Times New Roman", "Vazirmatn", serif',
+    mono: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+  };
 
   let styleConfig = {
+    fontFamily: 'default',
     fontSize: 22,
     textColor: '#ffffff',
+    bgColor: '#080c18',
     bgOpacity: 72,
     position: 'bottom', // 'bottom' | 'top'
+    outline: true,
     dualSubtitles: false,
+    sub2FontFamily: 'inherit',
+    sub2FontSize: 16,
+    sub2TextColor: '#e2e8f0',
+    sub2Opacity: 85,
+    sub2Order: 'source-top',
     targetLangCode: 'fa',
     sourceLangCode: 'auto',
   };
@@ -41,8 +56,8 @@
       transform: translateX(-50%);
       max-width: min(86vw, 920px);
       min-width: 180px;
-      pointer-events: auto;
-      cursor: grab;
+      pointer-events: none;
+      cursor: default;
       user-select: none;
       transition: opacity 0.25s ease;
       opacity: 0;
@@ -52,14 +67,19 @@
     .wrap.visible {
       display: block;
     }
-    .wrap.shown {
+    .wrap.visible.shown {
       opacity: 1;
+      pointer-events: auto;
+      cursor: grab;
     }
-    .wrap.dragging {
+    .wrap.visible.shown.dragging {
       cursor: grabbing;
       transition: none;
     }
     .box {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
       padding: 10px 18px;
       border-radius: 12px;
       text-align: center;
@@ -72,10 +92,9 @@
       overflow-wrap: break-word;
     }
     .source-line {
-      font-size: 0.72em;
+      font-size: 16px;
       font-weight: 500;
-      opacity: 0.82;
-      margin-bottom: 4px;
+      opacity: 0.85;
       color: #e2e8f0;
       text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
       unicode-bidi: plaintext;
@@ -105,10 +124,29 @@
   wrap.append(box);
   shadow.append(styleEl, wrap);
 
+  function hexToRgba(hex, alpha) {
+    const clean = (hex || '#080c18').replace('#', '');
+    const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+    const num = Number.parseInt(full, 16);
+    if (!Number.isFinite(num)) return `rgba(8, 12, 24, ${alpha})`;
+    const r = (num >> 16) & 255;
+    const g = (num >> 8) & 255;
+    const b = num & 255;
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
+  function shouldRenderInThisFrame() {
+    const fs = document.fullscreenElement || document.webkitFullscreenElement;
+    if (window === window.top) {
+      return !(fs && fs.tagName === 'IFRAME');
+    }
+    return Boolean(fs);
+  }
+
   function getMountTarget() {
     const fs = document.fullscreenElement || document.webkitFullscreenElement;
     if (fs) {
-      if (fs.tagName === 'VIDEO') {
+      if (fs.tagName === 'VIDEO' || fs.tagName === 'IFRAME') {
         return fs.parentElement || document.body || document.documentElement;
       }
       return fs;
@@ -117,20 +155,28 @@
   }
 
   function ensureMounted() {
+    if (!shouldRenderInThisFrame()) {
+      if (host.parentNode) host.remove();
+      return false;
+    }
     const target = getMountTarget();
     if (target && host.parentNode !== target) {
       target.appendChild(host);
     }
+    return true;
   }
 
   function applyStyles() {
-    const size = Math.max(14, Math.min(48, Number(styleConfig.fontSize) || 22));
+    const size = Math.max(14, Math.min(56, Number(styleConfig.fontSize) || 22));
     const opacity = Math.max(0, Math.min(95, Number(styleConfig.bgOpacity ?? 72))) / 100;
     const color = styleConfig.textColor || '#ffffff';
+    const fontFamily = FONT_MAP[styleConfig.fontFamily] || FONT_MAP.default;
 
+    wrap.style.fontFamily = fontFamily;
+    box.style.fontFamily = fontFamily;
     box.style.fontSize = `${size}px`;
     box.style.color = color;
-    box.style.background = `rgba(8, 12, 24, ${opacity})`;
+    box.style.background = hexToRgba(styleConfig.bgColor, opacity);
     if (opacity < 0.08) {
       box.style.boxShadow = 'none';
       box.style.backdropFilter = 'none';
@@ -141,8 +187,30 @@
       box.style.webkitBackdropFilter = 'blur(6px)';
     }
 
+    const useOutline = styleConfig.outline !== false;
+    const shadowCss = useOutline
+      ? '0 2px 6px rgba(0, 0, 0, 0.96), 0 0 3px rgba(0, 0, 0, 0.95), -1px -1px 0 rgba(0, 0, 0, 0.75), 1px 1px 0 rgba(0, 0, 0, 0.75)'
+      : 'none';
+    transLineEl.style.textShadow = shadowCss;
+    sourceLineEl.style.textShadow = useOutline ? shadowCss : 'none';
+
+    const secFont =
+      styleConfig.sub2FontFamily && styleConfig.sub2FontFamily !== 'inherit'
+        ? FONT_MAP[styleConfig.sub2FontFamily] || fontFamily
+        : fontFamily;
+    const secSize = Math.max(12, Math.min(44, Number(styleConfig.sub2FontSize) || 16));
+    const secOpacity = Math.max(0.35, Math.min(1, Number(styleConfig.sub2Opacity ?? 85) / 100));
+    sourceLineEl.style.fontFamily = secFont;
+    sourceLineEl.style.fontSize = `${secSize}px`;
+    sourceLineEl.style.color = styleConfig.sub2TextColor || '#e2e8f0';
+    sourceLineEl.style.opacity = String(secOpacity);
+
+    box.style.flexDirection = styleConfig.sub2Order === 'trans-top' ? 'column-reverse' : 'column';
+
     const isRtl = RTL_LANGS.has((styleConfig.targetLangCode || '').split('-')[0]);
     transLineEl.dir = isRtl ? 'rtl' : 'ltr';
+    const srcRtl = RTL_LANGS.has((styleConfig.sourceLangCode || '').split('-')[0]);
+    sourceLineEl.dir = styleConfig.sourceLangCode && styleConfig.sourceLangCode !== 'auto' ? (srcRtl ? 'rtl' : 'ltr') : 'auto';
     sourceLineEl.style.display = styleConfig.dualSubtitles ? '' : 'none';
 
     if (customOffset) {
@@ -163,13 +231,52 @@
     }
   }
 
-  function scheduleFadeOut() {
+  let collapseTimer = null;
+
+  function clearFadeTimers() {
     if (fadeTimer) {
       clearTimeout(fadeTimer);
+      fadeTimer = null;
     }
+    if (collapseTimer) {
+      clearTimeout(collapseTimer);
+      collapseTimer = null;
+    }
+  }
+
+  function unmountOverlay() {
+    wrap.classList.remove('shown', 'visible', 'dragging');
+    dragState = null;
+    if (host.parentNode) {
+      host.remove();
+    }
+  }
+
+  function teardownOverlay() {
+    isActive = false;
+    transText = '';
+    sourceText = '';
+    transLineEl.textContent = '';
+    sourceLineEl.textContent = '';
+    clearFadeTimers();
+    unmountOverlay();
+  }
+
+  function scheduleFadeOut() {
+    clearFadeTimers();
     fadeTimer = setTimeout(() => {
       fadeTimer = null;
+      if (dragState) {
+        scheduleFadeOut();
+        return;
+      }
       wrap.classList.remove('shown');
+      collapseTimer = setTimeout(() => {
+        collapseTimer = null;
+        if (!wrap.classList.contains('shown')) {
+          unmountOverlay();
+        }
+      }, 260);
     }, AUTO_HIDE_MS);
   }
 
@@ -182,7 +289,8 @@
 
     if (!base) return clean;
 
-    const joined = `${base} ${clean}`;
+    const noSpaceBefore = /^[.,!?;:،؛؟]/.test(clean);
+    const joined = noSpaceBefore ? `${base}${clean}` : `${base} ${clean}`;
     if (joined.length > MAX_LINE_CHARS) {
       // Keep the most recent tail around sentence boundary or word boundary
       const trimmed = joined.slice(-MAX_LINE_CHARS);
@@ -193,23 +301,35 @@
   }
 
   function renderSubtitleText() {
-    if (!isActive) return;
-    ensureMounted();
+    if (!isActive || !chrome.runtime?.id) {
+      if (!chrome.runtime?.id) teardownOverlay();
+      return;
+    }
+    const hasContent = Boolean(transText || (styleConfig.dualSubtitles && sourceText));
+    if (!hasContent) {
+      unmountOverlay();
+      return;
+    }
+    if (!ensureMounted()) return;
+    clearFadeTimers();
     wrap.classList.add('visible');
 
     transLineEl.textContent = transText;
     sourceLineEl.textContent = styleConfig.dualSubtitles ? sourceText : '';
 
-    if (transText || (styleConfig.dualSubtitles && sourceText)) {
-      wrap.classList.add('shown');
-      scheduleFadeOut();
-    }
+    wrap.classList.add('shown');
+    scheduleFadeOut();
   }
 
   // Drag-to-reposition support
   let dragState = null;
   wrap.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || !isActive || !wrap.classList.contains('shown')) return;
+    if (!chrome.runtime?.id) {
+      teardownOverlay();
+      return;
+    }
+    clearFadeTimers();
     const rect = wrap.getBoundingClientRect();
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
@@ -240,14 +360,30 @@
     try {
       wrap.releasePointerCapture(e.pointerId);
     } catch {}
+    if (isActive && wrap.classList.contains('shown')) {
+      scheduleFadeOut();
+    }
   });
 
-  document.addEventListener('fullscreenchange', () => {
-    if (isActive) ensureMounted();
+  wrap.addEventListener('dblclick', () => {
+    customOffset = null;
+    applyStyles();
   });
-  document.addEventListener('webkitfullscreenchange', () => {
-    if (isActive) ensureMounted();
-  });
+
+  function syncFullscreenMount() {
+    if (!isActive) {
+      unmountOverlay();
+      return;
+    }
+    if (transText || (styleConfig.dualSubtitles && sourceText)) {
+      renderSubtitleText();
+    } else if (!wrap.classList.contains('shown')) {
+      unmountOverlay();
+    }
+  }
+
+  document.addEventListener('fullscreenchange', syncFullscreenMount);
+  document.addEventListener('webkitfullscreenchange', syncFullscreenMount);
 
   chrome.runtime.onMessage.addListener((msg) => {
     if (!msg || typeof msg !== 'object') return;
@@ -257,29 +393,31 @@
       if (msg.style) {
         styleConfig = { ...styleConfig, ...msg.style };
       }
-      ensureMounted();
       applyStyles();
-      wrap.classList.add('visible');
-      if (msg.hintText && !transText) {
-        transLineEl.textContent = msg.hintText;
-        wrap.classList.add('shown');
-        scheduleFadeOut();
+      if (transText || (styleConfig.dualSubtitles && sourceText)) {
+        renderSubtitleText();
+      } else if (msg.hintText) {
+        if (ensureMounted()) {
+          clearFadeTimers();
+          transLineEl.textContent = msg.hintText;
+          sourceLineEl.textContent = '';
+          wrap.classList.add('visible', 'shown');
+          scheduleFadeOut();
+        }
+      } else {
+        unmountOverlay();
       }
     } else if (msg.type === 'SUBTITLE_STYLE') {
       const prevPos = styleConfig.position;
       if (msg.style) {
         styleConfig = { ...styleConfig, ...msg.style };
       }
-      if (msg.style?.position && msg.style.position !== prevPos) {
-        customOffset = null; // Snap back cleanly when user clicks Top/Bottom preset
+      if (msg.style?.resetPosition || (msg.style?.position && msg.style.position !== prevPos)) {
+        customOffset = null; // Snap back cleanly when user clicks Top/Bottom preset or Reset
       }
       applyStyles();
-      if (isActive) {
-        wrap.classList.add('visible');
-        if (transText || (styleConfig.dualSubtitles && sourceText)) {
-          wrap.classList.add('shown');
-          scheduleFadeOut();
-        }
+      if (isActive && (transText || (styleConfig.dualSubtitles && sourceText))) {
+        renderSubtitleText();
       }
     } else if (msg.type === 'SUBTITLE_TEXT') {
       if (!isActive) return;
@@ -292,17 +430,7 @@
       }
       renderSubtitleText();
     } else if (msg.type === 'SUBTITLE_HIDE') {
-      isActive = false;
-      transText = '';
-      sourceText = '';
-      if (fadeTimer) {
-        clearTimeout(fadeTimer);
-        fadeTimer = null;
-      }
-      wrap.classList.remove('shown', 'visible');
-      if (host.parentNode) {
-        host.remove();
-      }
+      teardownOverlay();
     }
   });
 })();

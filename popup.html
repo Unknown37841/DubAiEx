@@ -241,6 +241,12 @@
             <span class="switch-track"></span>
             <span data-i18n="liveCaptions">Transcript Box</span>
           </label>
+
+          <label class="switch-label">
+            <input type="checkbox" id="dubSubtitlesToggle" />
+            <span class="switch-track"></span>
+            <span data-i18n="onScreenSubtitles">On-Screen Subtitles</span>
+          </label>
         </div>
       </section>
 
@@ -286,20 +292,25 @@
           </div>
         </div>
 
-        <div class="slider-block">
-          <div class="slider-header">
-            <label for="subFontSize" data-i18n="subFontSize">Text Size</label>
-            <span class="val-pill" id="subFontSizeVal">22px</span>
+        <div class="grid-2">
+          <div class="field">
+            <label for="subFontFamily" data-i18n="subFontFamily">Font</label>
+            <select id="subFontFamily">
+              <option value="default" data-i18n="fontDefault">Modern (Default)</option>
+              <option value="tahoma" data-i18n="fontTahoma">Tahoma</option>
+              <option value="arial" data-i18n="fontArial">Arial / Sans</option>
+              <option value="serif" data-i18n="fontSerif">Serif / Classic</option>
+              <option value="mono" data-i18n="fontMono">Monospace</option>
+            </select>
           </div>
-          <input type="range" id="subFontSize" min="14" max="44" step="1" value="22" />
-        </div>
 
-        <div class="slider-block">
-          <div class="slider-header">
-            <label for="subBgOpacity" data-i18n="subBgOpacity">Background Opacity</label>
-            <span class="val-pill" id="subBgOpacityVal">72%</span>
+          <div class="field">
+            <div class="slider-header">
+              <label for="subFontSize" data-i18n="subFontSize">Text Size</label>
+              <span class="val-pill" id="subFontSizeVal">22px</span>
+            </div>
+            <input type="range" id="subFontSize" min="14" max="56" step="1" value="22" class="range-mid" />
           </div>
-          <input type="range" id="subBgOpacity" min="0" max="95" step="5" value="72" />
         </div>
 
         <div class="color-pos-row">
@@ -311,7 +322,7 @@
               <button type="button" class="swatch" data-color="#38bdf8" style="background:#38bdf8" title="Cyan"></button>
               <button type="button" class="swatch" data-color="#4ade80" style="background:#4ade80" title="Green"></button>
               <button type="button" class="swatch" data-color="#fb7185" style="background:#fb7185" title="Pink"></button>
-              <input type="color" id="subColorPicker" class="color-picker" value="#ffffff" title="Custom color" />
+              <input type="color" id="subColorPicker" class="color-picker" value="#ffffff" title="Custom text color" />
             </div>
           </div>
 
@@ -320,7 +331,30 @@
             <div class="pos-pills">
               <button type="button" id="posBottomBtn" class="preset-btn active" data-pos="bottom" data-i18n="posBottom">Bottom</button>
               <button type="button" id="posTopBtn" class="preset-btn" data-pos="top" data-i18n="posTop">Top</button>
+              <button type="button" id="resetSubPosBtn" class="preset-btn" data-i18n="resetPos" title="Snap back to default position">Reset</button>
             </div>
+          </div>
+        </div>
+
+        <div class="color-pos-row">
+          <div class="color-group">
+            <label data-i18n="subBgColor">Background Color</label>
+            <div class="swatches">
+              <button type="button" class="bg-swatch active" data-bg="#080c18" style="background:#080c18" title="Midnight"></button>
+              <button type="button" class="bg-swatch" data-bg="#000000" style="background:#000000" title="Pure Black"></button>
+              <button type="button" class="bg-swatch" data-bg="#1e1b4b" style="background:#1e1b4b" title="Deep Indigo"></button>
+              <button type="button" class="bg-swatch" data-bg="#064e3b" style="background:#064e3b" title="Dark Emerald"></button>
+              <button type="button" class="bg-swatch" data-bg="#f8fafc" style="background:#f8fafc" title="Light"></button>
+              <input type="color" id="subBgColorPicker" class="color-picker" value="#080c18" title="Custom background color" />
+            </div>
+          </div>
+
+          <div class="bg-opacity-group">
+            <div class="slider-header">
+              <label for="subBgOpacity" data-i18n="subBgOpacity">Background Opacity</label>
+              <span class="val-pill" id="subBgOpacityVal">72%</span>
+            </div>
+            <input type="range" id="subBgOpacity" min="0" max="95" step="5" value="72" />
           </div>
         </div>
 
@@ -330,6 +364,71 @@
             <span class="switch-track"></span>
             <span data-i18n="dualSubtitles">Dual (Source + Translation)</span>
           </label>
+
+          <label class="switch-label">
+            <input type="checkbox" id="subOutline" checked />
+            <span class="switch-track"></span>
+            <span data-i18n="subOutline">Text Outline</span>
+          </label>
+        </div>
+
+        <!-- 2nd Subtitle Style Section (shown in Dual mode) -->
+        <div id="sub2StyleSection" class="sub2-section hidden">
+          <div class="sub2-divider">
+            <span data-i18n="sub2Title">2nd Subtitle (Source)</span>
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="sub2FontFamily" data-i18n="subFontFamily">Font</label>
+              <select id="sub2FontFamily">
+                <option value="inherit" data-i18n="fontInherit">Same as Primary</option>
+                <option value="default" data-i18n="fontDefault">Modern (Default)</option>
+                <option value="tahoma" data-i18n="fontTahoma">Tahoma</option>
+                <option value="arial" data-i18n="fontArial">Arial / Sans</option>
+                <option value="serif" data-i18n="fontSerif">Serif / Classic</option>
+                <option value="mono" data-i18n="fontMono">Monospace</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <div class="slider-header">
+                <label for="sub2FontSize" data-i18n="subFontSize">Text Size</label>
+                <span class="val-pill" id="sub2FontSizeVal">16px</span>
+              </div>
+              <input type="range" id="sub2FontSize" min="12" max="44" step="1" value="16" class="range-mid" />
+            </div>
+          </div>
+
+          <div class="color-pos-row">
+            <div class="color-group">
+              <label data-i18n="subTextColor">Text Color</label>
+              <div class="swatches">
+                <button type="button" class="sub2-swatch active" data-sub2-color="#e2e8f0" style="background:#e2e8f0" title="Silver"></button>
+                <button type="button" class="sub2-swatch" data-sub2-color="#ffffff" style="background:#ffffff" title="White"></button>
+                <button type="button" class="sub2-swatch" data-sub2-color="#fde047" style="background:#fde047" title="Yellow"></button>
+                <button type="button" class="sub2-swatch" data-sub2-color="#38bdf8" style="background:#38bdf8" title="Cyan"></button>
+                <button type="button" class="sub2-swatch" data-sub2-color="#4ade80" style="background:#4ade80" title="Green"></button>
+                <input type="color" id="sub2ColorPicker" class="color-picker" value="#e2e8f0" title="Custom 2nd subtitle color" />
+              </div>
+            </div>
+
+            <div class="pos-group">
+              <label data-i18n="sub2Order">Order</label>
+              <div class="pos-pills">
+                <button type="button" id="orderSourceTopBtn" class="preset-btn active" data-i18n="orderSourceTop">Source Top</button>
+                <button type="button" id="orderTransTopBtn" class="preset-btn" data-i18n="orderTransTop">Translation Top</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="slider-block">
+            <div class="slider-header">
+              <label for="sub2Opacity" data-i18n="sub2Opacity">2nd Line Opacity</label>
+              <span class="val-pill" id="sub2OpacityVal">85%</span>
+            </div>
+            <input type="range" id="sub2Opacity" min="35" max="100" step="5" value="85" />
+          </div>
         </div>
       </section>
 

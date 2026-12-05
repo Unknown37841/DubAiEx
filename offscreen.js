@@ -7,12 +7,12 @@ const CHUNK_SAMPLES = (TARGET_INPUT_RATE * CHUNK_MS) / 1000;
 const DEFAULT_OUTPUT_RATE = 24000;
 
 // Playback & latency constants
-const PREBUFFER_MS = 60; // Minimal startup buffer for tight video sync
-const MANUAL_REBUFFER_MS = 220; // Smooth hysteresis when manual speed > 1x outruns live stream
-const WORKLET_LOOKAHEAD_MS = 260;
+const PREBUFFER_MS = 140; // Smooth startup buffer to absorb WS jitter without stuttering
+const MANUAL_REBUFFER_MS = 240; // Smooth hysteresis when manual speed > 1x outruns live stream
+const WORKLET_LOOKAHEAD_MS = 280;
 const MAX_QUEUE_BUDGET_MS = 15000;
 const DUCK_HOLD_MS = 450;
-const TAIL_FLUSH_DELAY_MS = 400; // Wait past normal WS jitter before flushing sentence tail
+const TAIL_FLUSH_DELAY_MS = 900; // Wait past normal WS jitter before flushing sentence tail
 
 // WSOLA pitch-preserving time-stretcher constants (24kHz mono)
 const WSOLA_WIN = 1200; // 50ms
@@ -24,9 +24,9 @@ for (let i = 0; i < WSOLA_OVERLAP; i++) {
   HANN_FADE[i] = 0.5 * (1 - Math.cos((Math.PI * i) / WSOLA_OVERLAP));
 }
 
-// Smart Auto catch-up speed constants
-const AUTO_LOW_WATER_MS = 80;
-const AUTO_DIVISOR_MS = 950;
+// Smart Auto catch-up speed constants (must stay well above WORKLET_LOOKAHEAD_MS)
+const AUTO_LOW_WATER_MS = 650;
+const AUTO_DIVISOR_MS = 1200;
 const MIN_SPEED = 1.0;
 const MAX_SPEED = 3.0;
 
@@ -68,6 +68,8 @@ let lastReportedSpeed = 1.0;
 let lastSpeedReportAt = 0;
 
 // Resampling / input chunking state
+let pendingNativeFloat = new Float32Array(0);
+let resamplePhase = 0;
 let pendingFloat = new Float32Array(0);
 let pendingAudioQueue = [];
 
@@ -174,6 +176,50 @@ function parseSampleRate(mimeType) {
   return Number.isFinite(rate) && rate > 0 ? rate : DEFAULT_OUTPUT_RATE;
 }
 
+function appendAndResampleInput(rawFloat, srcRate, dstRate) {
+  if (srcRate === dstRate) {
+    return rawFloat;
+  }
+  const combined = new Float32Array(pendingNativeFloat.length + rawFloat.length);
+  combined.set(pendingNativeFloat, 0);
+  combined.set(rawFloat, pendingNativeFloat.length);
+  pendingNativeFloat = combined;
+
+  const step = srcRate / dstRate;
+  if (pendingNativeFloat.length < 2) {
+    return new Float32Array(0);
+  }
+
+  const maxPos = pendingNativeFloat.length - 2;
+  if (resamplePhase > maxPos) {
+    return new Float32Array(0);
+  }
+  const outCount = Math.floor((maxPos - resamplePhase) / step) + 1;
+  if (outCount <= 0) {
+    return new Float32Array(0);
+  }
+
+  const output = new Float32Array(outCount);
+  let pos = resamplePhase;
+  for (let i = 0; i < outCount; i++) {
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const s0 = pendingNativeFloat[idx];
+    const s1 = pendingNativeFloat[idx + 1];
+    output[i] = s0 + (s1 - s0) * frac;
+    pos += step;
+  }
+
+  const drop = Math.min(pendingNativeFloat.length, Math.floor(pos));
+  if (drop > 0) {
+    pendingNativeFloat = pendingNativeFloat.slice(drop);
+    resamplePhase = pos - drop;
+  } else {
+    resamplePhase = pos;
+  }
+  return output;
+}
+
 function downsampleBuffer(input, srcRate, dstRate) {
   if (srcRate === dstRate) return input;
   const ratio = srcRate / dstRate;
@@ -198,6 +244,12 @@ function floatToInt16Buffer(float32) {
     int16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
   }
   return int16.buffer;
+}
+
+function normalizeVolume(val, fallback, max = 1.0) {
+  if (typeof val !== 'number' || Number.isNaN(val)) return fallback;
+  const scaled = val > 1.5 ? val / 100 : val;
+  return Math.max(0, Math.min(max, scaled));
 }
 
 function applyMonitorGain() {
@@ -578,13 +630,10 @@ function buildSetupPayload(config) {
     };
   }
 
-  if (config.showCaptions || config.subtitlesEnabled) {
-    setup.outputAudioTranscription = {};
-  }
-
-  if (config.subtitlesEnabled && config.dualSubtitles) {
-    setup.inputAudioTranscription = {};
-  }
+  // Always keep transcriptions enabled on the stream so toggling subtitles or
+  // dual-subtitles live never forces a WebSocket reconnect or pauses dubbing audio.
+  setup.outputAudioTranscription = {};
+  setup.inputAudioTranscription = {};
 
   return { setup };
 }
@@ -758,6 +807,8 @@ function cleanup() {
   sessionResumptionHandle = null;
   failedKeyCountInCycle = 0;
   triedResumption = false;
+  pendingNativeFloat = new Float32Array(0);
+  resamplePhase = 0;
   pendingFloat = new Float32Array(0);
   pendingAudioQueue = [];
 
@@ -838,8 +889,8 @@ async function startDubbing(streamId, config) {
     apiKeys: Array.isArray(config.apiKeys) ? [...config.apiKeys] : [],
     activeKeyIndex: config.activeKeyIndex || 0,
   };
-  baseOrigVolume = config.origVolume ?? 0.15;
-  dubVolume = config.dubVolume ?? 1.0;
+  baseOrigVolume = normalizeVolume(config.origVolume, 0.15, 1.0);
+  dubVolume = normalizeVolume(config.dubVolume, 1.0, 1.5);
   audioOutputEnabled = config.dubbingEnabled !== false;
   autoDuckEnabled = config.autoDuck !== false;
   autoSpeedEnabled = config.autoSpeed !== false;
@@ -916,7 +967,8 @@ async function startDubbing(streamId, config) {
     workletNode.port.onmessage = (event) => {
       if (!isRunning) return;
       const rawFloat = new Float32Array(event.data);
-      const resampled = downsampleBuffer(rawFloat, nativeRate, TARGET_INPUT_RATE);
+      const resampled = appendAndResampleInput(rawFloat, nativeRate, TARGET_INPUT_RATE);
+      if (resampled.length === 0) return;
 
       const combined = new Float32Array(pendingFloat.length + resampled.length);
       combined.set(pendingFloat, 0);
@@ -964,8 +1016,6 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return false;
   } else if (msg.type === 'OFFSCREEN_SET_MODE') {
     if (!activeConfig) return;
-    const prevNeedOut = Boolean(activeConfig.showCaptions || activeConfig.subtitlesEnabled);
-    const prevNeedIn = Boolean(activeConfig.subtitlesEnabled && activeConfig.dualSubtitles);
 
     if (typeof msg.dubbingEnabled === 'boolean') {
       audioOutputEnabled = msg.dubbingEnabled;
@@ -983,12 +1033,6 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     }
     if (typeof msg.showCaptions === 'boolean') {
       activeConfig.showCaptions = msg.showCaptions;
-    }
-
-    const nextNeedOut = Boolean(activeConfig.showCaptions || activeConfig.subtitlesEnabled);
-    const nextNeedIn = Boolean(activeConfig.subtitlesEnabled && activeConfig.dualSubtitles);
-    if ((!prevNeedOut && nextNeedOut) || prevNeedIn !== nextNeedIn) {
-      resetStreamForConfigChange();
     }
   } else if (msg.type === 'OFFSCREEN_SOURCE_LANG') {
     if (activeConfig && msg.sourceLangCode && activeConfig.sourceLangCode !== msg.sourceLangCode) {
@@ -1011,8 +1055,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     sendResponse({ ok: true });
     return false;
   } else if (msg.type === 'OFFSCREEN_MIXER') {
-    if (typeof msg.origVolume === 'number') baseOrigVolume = msg.origVolume;
-    if (typeof msg.dubVolume === 'number') dubVolume = msg.dubVolume;
+    if (typeof msg.origVolume === 'number') baseOrigVolume = normalizeVolume(msg.origVolume, baseOrigVolume, 1.0);
+    if (typeof msg.dubVolume === 'number') dubVolume = normalizeVolume(msg.dubVolume, dubVolume, 1.5);
     if (typeof msg.autoDuck === 'boolean') autoDuckEnabled = msg.autoDuck;
     if (typeof msg.autoSpeed === 'boolean') autoSpeedEnabled = msg.autoSpeed;
     if (typeof msg.dubSpeed === 'number') manualSpeed = clampSpeed(msg.dubSpeed);
@@ -1036,9 +1080,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       resetStreamForConfigChange();
     }
   } else if (msg.type === 'OFFSCREEN_CAPTIONS_TOGGLE') {
-    if (activeConfig && typeof msg.enabled === 'boolean' && activeConfig.showCaptions !== msg.enabled) {
+    if (activeConfig && typeof msg.enabled === 'boolean') {
       activeConfig.showCaptions = msg.enabled;
-      resetStreamForConfigChange();
     }
   }
 });

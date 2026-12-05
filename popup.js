@@ -1,4 +1,4 @@
-// popup.js — DubAiEx v1.4.0 Popup Controller
+// popup.js — DubAiEx v1.5.0 Popup Controller
 (() => {
   'use strict';
 
@@ -45,6 +45,7 @@
     autoSpeedBtn: $('autoSpeedBtn'),
     autoDuck: $('autoDuck'),
     showCaptions: $('showCaptions'),
+    dubSubtitlesToggle: $('dubSubtitlesToggle'),
     captionsCard: $('captionsCard'),
     captionsBody: $('captionsBody'),
     copyCaptionsBtn: $('copyCaptionsBtn'),
@@ -56,14 +57,27 @@
     subTargetLang: $('subTargetLang'),
     subPreviewStage: $('subPreviewStage'),
     subPreviewBox: $('subPreviewBox'),
+    subFontFamily: $('subFontFamily'),
     subFontSize: $('subFontSize'),
     subFontSizeVal: $('subFontSizeVal'),
     subBgOpacity: $('subBgOpacity'),
     subBgOpacityVal: $('subBgOpacityVal'),
     subColorPicker: $('subColorPicker'),
+    subBgColorPicker: $('subBgColorPicker'),
     posBottomBtn: $('posBottomBtn'),
     posTopBtn: $('posTopBtn'),
+    resetSubPosBtn: $('resetSubPosBtn'),
     dualSubtitles: $('dualSubtitles'),
+    subOutline: $('subOutline'),
+    sub2StyleSection: $('sub2StyleSection'),
+    sub2FontFamily: $('sub2FontFamily'),
+    sub2FontSize: $('sub2FontSize'),
+    sub2FontSizeVal: $('sub2FontSizeVal'),
+    sub2ColorPicker: $('sub2ColorPicker'),
+    orderSourceTopBtn: $('orderSourceTopBtn'),
+    orderTransTopBtn: $('orderTransTopBtn'),
+    sub2Opacity: $('sub2Opacity'),
+    sub2OpacityVal: $('sub2OpacityVal'),
     toggleSubBtn: $('toggleSubBtn'),
     subCtaLabel: $('subCtaLabel'),
 
@@ -83,17 +97,25 @@
     targetLangCode: 'fa',
     voiceName: 'Zephyr',
     modelName: 'models/gemini-4-live-translate',
-    origVolume: 20,
+    origVolume: 15,
     dubVolume: 100,
     dubSpeed: 1.0,
     autoSpeed: true,
     autoDuck: true,
-    showCaptions: false,
+    showCaptions: true,
+    subFontFamily: 'default',
     subFontSize: 22,
-    subBgOpacity: 75,
+    subBgColor: '#080c18',
+    subBgOpacity: 72,
     subTextColor: '#ffffff',
     subPosition: 'bottom',
+    subOutline: true,
     dualSubtitles: false,
+    sub2FontFamily: 'inherit',
+    sub2FontSize: 16,
+    sub2TextColor: '#e2e8f0',
+    sub2Opacity: 85,
+    sub2Order: 'source-top',
     activeTab: 'dub',
   };
 
@@ -164,6 +186,10 @@
     const isSub = state.activeTab === 'sub';
     els.tabDubBtn?.classList.toggle('active', !isSub);
     els.tabSubBtn?.classList.toggle('active', isSub);
+    els.tabDubBtn?.setAttribute('aria-selected', String(!isSub));
+    els.tabSubBtn?.setAttribute('aria-selected', String(isSub));
+    els.dubPanel?.classList.toggle('hidden', isSub);
+    els.subPanel?.classList.toggle('hidden', !isSub);
     els.dubPanel?.classList.toggle('active', !isSub);
     els.subPanel?.classList.toggle('active', isSub);
     saveStorage({ activeTab: state.activeTab });
@@ -195,36 +221,75 @@
     };
   }
 
+  const FONT_FAMILY_MAP = {
+    default: '"Inter", "Vazirmatn", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+    tahoma: 'Tahoma, "Vazirmatn", Arial, sans-serif',
+    arial: 'Arial, Helvetica, "Vazirmatn", sans-serif',
+    serif: 'Georgia, "Times New Roman", "Vazirmatn", serif',
+    mono: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+  };
+
+  function hexToRgba(hex, alpha) {
+    const clean = (hex || '#080c18').replace('#', '');
+    const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+    const num = Number.parseInt(full, 16);
+    if (!Number.isFinite(num)) return `rgba(8, 12, 24, ${alpha})`;
+    const r = (num >> 16) & 255;
+    const g = (num >> 8) & 255;
+    const b = num & 255;
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
   function buildSubtitleStyle() {
     return {
+      fontFamily: state.subFontFamily,
       fontSize: state.subFontSize,
       textColor: state.subTextColor,
+      bgColor: state.subBgColor,
       bgOpacity: state.subBgOpacity,
       position: state.subPosition,
+      outline: state.subOutline,
       dualSubtitles: state.dualSubtitles,
+      sub2FontFamily: state.sub2FontFamily,
+      sub2FontSize: state.sub2FontSize,
+      sub2TextColor: state.sub2TextColor,
+      sub2Opacity: state.sub2Opacity,
+      sub2Order: state.sub2Order,
       targetLangCode: state.targetLangCode,
       sourceLangCode: state.sourceLangCode,
     };
   }
 
-  async function getActiveTabId() {
+  async function getActiveTab() {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    return tab?.id;
+    return tab;
   }
 
   async function sendModeUpdate(dubbingEnabled, subtitlesEnabled) {
     if (!state.apiKeys.length && (dubbingEnabled || subtitlesEnabled)) {
       els.apiExpanded?.classList.remove('hidden');
       els.apiCompact?.classList.add('hidden');
-      showError(t('errNoKey') || 'Please add at least one Gemini API key.');
+      showError(t('errNoKey'));
       return;
     }
     hideError();
-    const tabId = await getActiveTabId();
-    if (!tabId) {
-      showError('No active tab found.');
+    const tab = await getActiveTab();
+    if (!tab?.id) {
+      showError(t('errNoTab'));
       return;
     }
+    const url = tab.url || '';
+    if (
+      (dubbingEnabled || subtitlesEnabled) &&
+      (url.startsWith('chrome://') ||
+        url.startsWith('chrome-extension://') ||
+        url.startsWith('edge://') ||
+        url.startsWith('about:'))
+    ) {
+      showError(t('errSystemPage'));
+      return;
+    }
+    const tabId = tab.id;
     chrome.runtime.sendMessage(
       {
         type: 'SET_MODE',
@@ -245,18 +310,29 @@
     );
   }
 
-  function updateApiSummary() {
+  function updateApiSummary(keepExpanded = false) {
     const count = state.apiKeys.length;
+    const activeIdx =
+      runtime.state === 'live' || runtime.state === 'connecting'
+        ? runtime.activeKeyIndex
+        : state.activeKeyIndex;
     if (els.apiSummaryText) {
-      els.apiSummaryText.textContent =
-        count > 0
-          ? `${count} ${count === 1 ? 'API Key' : 'API Keys'} Ready`
-          : t('noKeysAdded') || 'No API keys added';
+      if (count === 0) {
+        els.apiSummaryText.textContent = t('noKeysAdded');
+      } else if (count === 1) {
+        els.apiSummaryText.textContent = t('oneKeyReady');
+      } else {
+        els.apiSummaryText.textContent = t('multiKeyReady', {
+          count,
+          idx: Math.min(count, (activeIdx || 0) + 1),
+        });
+      }
     }
+    els.doneKeysBtn?.classList.toggle('hidden', count === 0);
     if (count === 0) {
       els.apiCompact?.classList.add('hidden');
       els.apiExpanded?.classList.remove('hidden');
-    } else {
+    } else if (!keepExpanded) {
       els.apiCompact?.classList.remove('hidden');
       els.apiExpanded?.classList.add('hidden');
     }
@@ -265,17 +341,57 @@
   function renderKeyList() {
     if (!els.keyList) return;
     els.keyList.innerHTML = '';
+    const activeIdx =
+      runtime.state === 'live' || runtime.state === 'connecting'
+        ? runtime.activeKeyIndex
+        : state.activeKeyIndex;
     state.apiKeys.forEach((key, idx) => {
+      const isActive = idx === activeIdx;
       const row = document.createElement('div');
-      row.className = 'key-item' + (idx === runtime.activeKeyIndex ? ' active' : '');
+      row.className = 'key-item' + (isActive ? ' active' : '');
+
+      const left = document.createElement('div');
+      left.className = 'key-item-left';
+
+      const idxEl = document.createElement('span');
+      idxEl.className = 'key-index';
+      idxEl.textContent = `#${idx + 1}`;
 
       const label = document.createElement('span');
       label.className = 'key-mask';
       const masked = key.length > 10 ? `${key.slice(0, 6)}...${key.slice(-4)}` : '••••••';
-      label.textContent = `#${idx + 1} ${masked}`;
+      label.textContent = masked;
+
+      left.appendChild(idxEl);
+      left.appendChild(label);
+
+      if (isActive) {
+        const tag = document.createElement('span');
+        tag.className = 'active-tag';
+        tag.textContent = t('activeTag');
+        left.appendChild(tag);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'key-item-actions';
+
+      if (!isActive) {
+        const useBtn = document.createElement('button');
+        useBtn.type = 'button';
+        useBtn.className = 'key-use-btn';
+        useBtn.textContent = t('useKey');
+        useBtn.addEventListener('click', () => {
+          saveStorage({ activeKeyIndex: idx });
+          runtime.activeKeyIndex = idx;
+          renderKeyList();
+          updateApiSummary();
+        });
+        actions.appendChild(useBtn);
+      }
 
       const delBtn = document.createElement('button');
-      delBtn.className = 'icon-btn small';
+      delBtn.type = 'button';
+      delBtn.className = 'key-del-btn';
       delBtn.textContent = '✕';
       delBtn.title = 'Remove';
       delBtn.addEventListener('click', () => {
@@ -287,9 +403,10 @@
         renderKeyList();
         updateApiSummary();
       });
+      actions.appendChild(delBtn);
 
-      row.appendChild(label);
-      row.appendChild(delBtn);
+      row.appendChild(left);
+      row.appendChild(actions);
       els.keyList.appendChild(row);
     });
   }
@@ -297,12 +414,43 @@
   function updateSubtitlePreview() {
     if (!els.subPreviewBox) return;
     const alpha = Math.max(0, Math.min(1, state.subBgOpacity / 100));
-    els.subPreviewBox.style.fontSize = `${Math.round(state.subFontSize * 0.72)}px`;
-    els.subPreviewBox.style.color = state.subTextColor;
-    els.subPreviewBox.style.background = `rgba(0, 0, 0, ${alpha.toFixed(2)})`;
-    els.subPreviewBox.textContent = state.dualSubtitles
-      ? `Original text...\n${t('subSample') || 'Live translated subtitle preview'}`
-      : t('subSample') || 'Live translated subtitle preview';
+    const primaryFont = FONT_FAMILY_MAP[state.subFontFamily] || FONT_FAMILY_MAP.default;
+    const shadow = state.subOutline
+      ? '0 2px 5px rgba(0, 0, 0, 0.96), 0 0 2px rgba(0, 0, 0, 0.95)'
+      : 'none';
+
+    els.subPreviewBox.style.background = hexToRgba(state.subBgColor, alpha.toFixed(2));
+    els.subPreviewBox.style.flexDirection =
+      state.sub2Order === 'trans-top' ? 'column-reverse' : 'column';
+
+    els.subPreviewBox.innerHTML = '';
+    if (state.dualSubtitles) {
+      const srcLine = document.createElement('span');
+      const secFont =
+        state.sub2FontFamily && state.sub2FontFamily !== 'inherit'
+          ? FONT_FAMILY_MAP[state.sub2FontFamily] || primaryFont
+          : primaryFont;
+      srcLine.style.fontFamily = secFont;
+      srcLine.style.fontSize = `${Math.round((Number(state.sub2FontSize) || 16) * 0.72)}px`;
+      srcLine.style.color = state.sub2TextColor || '#e2e8f0';
+      srcLine.style.opacity = String(Math.max(0.35, Math.min(1, (state.sub2Opacity ?? 85) / 100)));
+      srcLine.style.fontWeight = '500';
+      srcLine.style.textShadow = shadow;
+      srcLine.textContent = 'Original subtitle preview...';
+      els.subPreviewBox.appendChild(srcLine);
+    }
+
+    const transLine = document.createElement('span');
+    transLine.style.fontFamily = primaryFont;
+    transLine.style.fontSize = `${Math.round(state.subFontSize * 0.72)}px`;
+    transLine.style.color = state.subTextColor;
+    transLine.style.textShadow = shadow;
+    transLine.textContent = t('subSample') || 'Live translated subtitle preview';
+    els.subPreviewBox.appendChild(transLine);
+
+    if (els.sub2StyleSection) {
+      els.sub2StyleSection.classList.toggle('hidden', !state.dualSubtitles);
+    }
 
     if (els.subPreviewStage) {
       els.subPreviewStage.style.alignItems =
@@ -310,6 +458,8 @@
     }
     if (els.subFontSizeVal) els.subFontSizeVal.textContent = `${state.subFontSize}px`;
     if (els.subBgOpacityVal) els.subBgOpacityVal.textContent = `${state.subBgOpacity}%`;
+    if (els.sub2FontSizeVal) els.sub2FontSizeVal.textContent = `${state.sub2FontSize}px`;
+    if (els.sub2OpacityVal) els.sub2OpacityVal.textContent = `${state.sub2Opacity}%`;
 
     document.querySelectorAll('.swatch').forEach((sw) => {
       const c = sw.getAttribute('data-color');
@@ -317,8 +467,22 @@
     });
     if (els.subColorPicker) els.subColorPicker.value = state.subTextColor;
 
+    document.querySelectorAll('.bg-swatch').forEach((sw) => {
+      const c = sw.getAttribute('data-bg');
+      sw.classList.toggle('active', c && c.toLowerCase() === (state.subBgColor || '#080c18').toLowerCase());
+    });
+    if (els.subBgColorPicker) els.subBgColorPicker.value = state.subBgColor || '#080c18';
+
+    document.querySelectorAll('.sub2-swatch').forEach((sw) => {
+      const c = sw.getAttribute('data-sub2-color');
+      sw.classList.toggle('active', c && c.toLowerCase() === (state.sub2TextColor || '#e2e8f0').toLowerCase());
+    });
+    if (els.sub2ColorPicker) els.sub2ColorPicker.value = state.sub2TextColor || '#e2e8f0';
+
     els.posBottomBtn?.classList.toggle('active', state.subPosition === 'bottom');
     els.posTopBtn?.classList.toggle('active', state.subPosition === 'top');
+    els.orderSourceTopBtn?.classList.toggle('active', state.sub2Order !== 'trans-top');
+    els.orderTransTopBtn?.classList.toggle('active', state.sub2Order === 'trans-top');
   }
 
   function pushSubtitleStyle() {
@@ -356,12 +520,19 @@
     if (!els.timerText) return;
     if (!runtime.startedAt || (runtime.state !== 'live' && runtime.state !== 'connecting')) {
       els.timerText.textContent = '00:00';
+      els.timerText.classList.add('hidden');
       return;
     }
+    els.timerText.classList.remove('hidden');
     const sec = Math.max(0, Math.floor((Date.now() - runtime.startedAt) / 1000));
     const mm = String(Math.floor(sec / 60)).padStart(2, '0');
     const ss = String(sec % 60).padStart(2, '0');
     els.timerText.textContent = `${mm}:${ss}`;
+  }
+
+  function formatCaptions(captions) {
+    if (Array.isArray(captions)) return captions.join(' ').trim();
+    return typeof captions === 'string' ? captions.trim() : '';
   }
 
   function updateUI() {
@@ -370,6 +541,7 @@
     const isError = runtime.state === 'error';
     const dubOn = Boolean(runtime.dubbingEnabled);
     const subOn = Boolean(runtime.subtitlesEnabled);
+    if (els.dubSubtitlesToggle) els.dubSubtitlesToggle.checked = subOn;
 
     if (els.statusPill) {
       els.statusPill.classList.remove('live', 'connecting', 'error', 'sub-live');
@@ -380,36 +552,54 @@
     }
 
     if (els.statusText) {
-      if (isError) els.statusText.textContent = t('statusError') || 'Error';
-      else if (isConnecting) els.statusText.textContent = t('statusConnecting') || 'Connecting...';
-      else if (isLive && dubOn) els.statusText.textContent = t('statusLive') || 'Live';
-      else if (isLive && subOn) els.statusText.textContent = t('statusSubLive') || 'CC Live';
-      else els.statusText.textContent = t('statusIdle') || 'Ready';
+      if (isError) els.statusText.textContent = t('statusError');
+      else if (isConnecting) els.statusText.textContent = t('statusConnecting');
+      else if (isLive && dubOn) els.statusText.textContent = t('statusLive');
+      else if (isLive && subOn) els.statusText.textContent = t('statusSubLive');
+      else els.statusText.textContent = t('statusReady');
     }
 
-    els.dubTabDot?.classList.toggle('active', dubOn && (isLive || isConnecting));
-    els.subTabDot?.classList.toggle('active', subOn && (isLive || isConnecting));
+    els.dubTabDot?.classList.toggle('on', dubOn && (isLive || isConnecting));
+    els.subTabDot?.classList.toggle('cc', subOn && (isLive || isConnecting));
 
     if (els.toggleBtn && els.ctaLabel) {
       els.toggleBtn.classList.toggle('stop', dubOn);
-      els.waveBars?.classList.toggle('active', dubOn && isLive);
+      els.toggleBtn.classList.toggle('live', dubOn && isLive);
       els.ctaLabel.textContent = dubOn
-        ? t('stopBtn') || 'Stop Dubbing'
-        : t('startBtn') || 'Start Live Dubbing';
+        ? isConnecting
+          ? t('ctaCancel')
+          : t('ctaStop')
+        : t('ctaStart');
     }
 
     if (els.toggleSubBtn && els.subCtaLabel) {
       els.toggleSubBtn.classList.toggle('stop', subOn);
-      els.subCtaLabel.textContent = subOn
-        ? t('subStop') || 'Stop Live Subtitles'
-        : t('subStart') || 'Start Live Subtitles';
+      els.subCtaLabel.textContent = subOn ? t('subStop') : t('subStart');
+    }
+
+    if (els.dubSpeedVal) {
+      if (state.autoSpeed) {
+        const eff = Number(runtime.effectiveSpeed) || 1.0;
+        els.dubSpeedVal.textContent =
+          isLive && dubOn && eff > 1.04
+            ? `${t('autoSpeedBtn')} ${eff.toFixed(2)}x`
+            : t('autoSpeedBtn');
+      } else {
+        els.dubSpeedVal.textContent = `${Number(state.dubSpeed).toFixed(2)}x`;
+      }
     }
 
     if (els.captionsCard && els.captionsBody) {
-      const showCard = state.showCaptions && (isLive || Boolean(runtime.captions));
+      const capText = formatCaptions(runtime.captions);
+      const showCard = state.showCaptions && (isLive || Boolean(capText));
       els.captionsCard.classList.toggle('hidden', !showCard);
       if (showCard) {
-        els.captionsBody.textContent = runtime.captions || '...';
+        if (capText) {
+          els.captionsBody.textContent = capText;
+          els.captionsBody.scrollTop = els.captionsBody.scrollHeight;
+        } else {
+          els.captionsBody.innerHTML = `<span class="captions-placeholder">${t('waitingSpeech')}</span>`;
+        }
       }
     }
 
@@ -433,6 +623,9 @@
       if (!previewAudioCtx) {
         previewAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
       }
+      if (previewAudioCtx.state === 'suspended') {
+        previewAudioCtx.resume().catch(() => {});
+      }
       const osc = previewAudioCtx.createOscillator();
       const gain = previewAudioCtx.createGain();
       const freqMap = {
@@ -442,6 +635,8 @@
         Kore: 493.88,
         Fenrir: 293.66,
         Aoede: 587.33,
+        Leda: 466.16,
+        Orus: 349.23,
       };
       osc.type = 'sine';
       osc.frequency.value = freqMap[state.voiceName] || 440;
@@ -452,7 +647,33 @@
       gain.connect(previewAudioCtx.destination);
       osc.start();
       osc.stop(previewAudioCtx.currentTime + 0.3);
+      if (els.previewVoiceBtn) {
+        els.previewVoiceBtn.classList.add('playing');
+        setTimeout(() => els.previewVoiceBtn?.classList.remove('playing'), 320);
+      }
     } catch (_) {}
+  }
+
+  function addApiKeysFromInput() {
+    const raw = (els.apiKeyInput?.value || '').trim();
+    if (!raw) return;
+    const candidates = raw
+      .split(/[\s,;]+/)
+      .map((k) => k.trim())
+      .filter(Boolean);
+    let added = false;
+    for (const val of candidates) {
+      if (!state.apiKeys.includes(val)) {
+        state.apiKeys.push(val);
+        added = true;
+      }
+    }
+    if (added) {
+      saveStorage({ apiKeys: state.apiKeys });
+    }
+    if (els.apiKeyInput) els.apiKeyInput.value = '';
+    renderKeyList();
+    updateApiSummary();
   }
 
   function bindEvents() {
@@ -482,16 +703,12 @@
       els.apiKeyInput.type = els.apiKeyInput.type === 'password' ? 'text' : 'password';
     });
 
-    els.addKeyBtn?.addEventListener('click', () => {
-      const val = (els.apiKeyInput?.value || '').trim();
-      if (!val) return;
-      if (!state.apiKeys.includes(val)) {
-        state.apiKeys.push(val);
-        saveStorage({ apiKeys: state.apiKeys });
+    els.addKeyBtn?.addEventListener('click', addApiKeysFromInput);
+    els.apiKeyInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        addApiKeysFromInput();
       }
-      if (els.apiKeyInput) els.apiKeyInput.value = '';
-      renderKeyList();
-      updateApiSummary();
     });
 
     const onSourceLangChange = (code) => {
@@ -549,8 +766,20 @@
     els.origVolume?.addEventListener('input', (e) => {
       const v = Number(e.target.value);
       saveStorage({ origVolume: v });
+      if (els.origVolume) els.origVolume.value = v;
       if (els.origVolumeVal) els.origVolumeVal.textContent = `${v}%`;
       pushMixer();
+    });
+
+    document.querySelectorAll('.preset-btn[data-vol]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const v = Number(btn.getAttribute('data-vol'));
+        if (!Number.isFinite(v)) return;
+        saveStorage({ origVolume: v });
+        if (els.origVolume) els.origVolume.value = v;
+        if (els.origVolumeVal) els.origVolumeVal.textContent = `${v}%`;
+        pushMixer();
+      });
     });
 
     els.dubVolume?.addEventListener('input', (e) => {
@@ -568,12 +797,24 @@
       pushMixer();
     });
 
+    document.querySelectorAll('.preset-btn[data-speed]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const v = Number(btn.getAttribute('data-speed'));
+        if (!Number.isFinite(v)) return;
+        saveStorage({ dubSpeed: v, autoSpeed: false });
+        els.autoSpeedBtn?.classList.remove('active');
+        if (els.dubSpeed) els.dubSpeed.value = v;
+        if (els.dubSpeedVal) els.dubSpeedVal.textContent = `${v.toFixed(2)}x`;
+        pushMixer();
+      });
+    });
+
     els.autoSpeedBtn?.addEventListener('click', () => {
       const next = !state.autoSpeed;
       saveStorage({ autoSpeed: next });
       els.autoSpeedBtn?.classList.toggle('active', next);
       if (els.dubSpeedVal) {
-        els.dubSpeedVal.textContent = next ? 'Auto' : `${Number(state.dubSpeed).toFixed(2)}x`;
+        els.dubSpeedVal.textContent = next ? t('autoSpeedBtn') : `${Number(state.dubSpeed).toFixed(2)}x`;
       }
       pushMixer();
     });
@@ -590,7 +831,14 @@
     });
 
     els.copyCaptionsBtn?.addEventListener('click', () => {
-      if (runtime.captions) navigator.clipboard?.writeText(runtime.captions);
+      const txt = formatCaptions(runtime.captions);
+      if (txt) {
+        navigator.clipboard?.writeText(txt);
+        els.copyCaptionsBtn.textContent = t('copied');
+        setTimeout(() => {
+          if (els.copyCaptionsBtn) els.copyCaptionsBtn.textContent = t('copy');
+        }, 1200);
+      }
     });
 
     els.toggleBtn?.addEventListener('click', () => {
@@ -599,6 +847,15 @@
 
     els.toggleSubBtn?.addEventListener('click', () => {
       sendModeUpdate(runtime.dubbingEnabled, !runtime.subtitlesEnabled);
+    });
+
+    els.dubSubtitlesToggle?.addEventListener('change', (e) => {
+      sendModeUpdate(runtime.dubbingEnabled, Boolean(e.target.checked));
+    });
+
+    els.subFontFamily?.addEventListener('change', (e) => {
+      saveStorage({ subFontFamily: e.target.value });
+      pushSubtitleStyle();
     });
 
     els.subFontSize?.addEventListener('input', (e) => {
@@ -625,6 +882,20 @@
       pushSubtitleStyle();
     });
 
+    document.querySelectorAll('.bg-swatch').forEach((sw) => {
+      sw.addEventListener('click', () => {
+        const c = sw.getAttribute('data-bg');
+        if (!c) return;
+        saveStorage({ subBgColor: c });
+        pushSubtitleStyle();
+      });
+    });
+
+    els.subBgColorPicker?.addEventListener('input', (e) => {
+      saveStorage({ subBgColor: e.target.value });
+      pushSubtitleStyle();
+    });
+
     els.posBottomBtn?.addEventListener('click', () => {
       saveStorage({ subPosition: 'bottom' });
       pushSubtitleStyle();
@@ -635,6 +906,13 @@
       pushSubtitleStyle();
     });
 
+    els.resetSubPosBtn?.addEventListener('click', () => {
+      chrome.runtime.sendMessage({
+        type: 'UPDATE_SUBTITLE_STYLE',
+        style: { ...buildSubtitleStyle(), resetPosition: true },
+      });
+    });
+
     els.dualSubtitles?.addEventListener('change', (e) => {
       saveStorage({ dualSubtitles: e.target.checked });
       pushSubtitleStyle();
@@ -643,11 +921,64 @@
       }
     });
 
+    els.subOutline?.addEventListener('change', (e) => {
+      saveStorage({ subOutline: e.target.checked });
+      pushSubtitleStyle();
+    });
+
+    els.sub2FontFamily?.addEventListener('change', (e) => {
+      saveStorage({ sub2FontFamily: e.target.value });
+      pushSubtitleStyle();
+    });
+
+    els.sub2FontSize?.addEventListener('input', (e) => {
+      saveStorage({ sub2FontSize: Number(e.target.value) });
+      pushSubtitleStyle();
+    });
+
+    document.querySelectorAll('.sub2-swatch').forEach((sw) => {
+      sw.addEventListener('click', () => {
+        const c = sw.getAttribute('data-sub2-color');
+        if (!c) return;
+        saveStorage({ sub2TextColor: c });
+        pushSubtitleStyle();
+      });
+    });
+
+    els.sub2ColorPicker?.addEventListener('input', (e) => {
+      saveStorage({ sub2TextColor: e.target.value });
+      pushSubtitleStyle();
+    });
+
+    els.orderSourceTopBtn?.addEventListener('click', () => {
+      saveStorage({ sub2Order: 'source-top' });
+      pushSubtitleStyle();
+    });
+
+    els.orderTransTopBtn?.addEventListener('click', () => {
+      saveStorage({ sub2Order: 'trans-top' });
+      pushSubtitleStyle();
+    });
+
+    els.sub2Opacity?.addEventListener('input', (e) => {
+      saveStorage({ sub2Opacity: Number(e.target.value) });
+      pushSubtitleStyle();
+    });
+
     els.donateBtn?.addEventListener('click', () => els.donateModal?.classList.remove('hidden'));
     els.closeDonateBtn?.addEventListener('click', () => els.donateModal?.classList.add('hidden'));
+    els.donateModal?.addEventListener('click', (e) => {
+      if (e.target === els.donateModal) els.donateModal.classList.add('hidden');
+    });
     els.copyWalletBtn?.addEventListener('click', () => {
       const addr = els.walletAddress?.textContent?.trim();
-      if (addr) navigator.clipboard?.writeText(addr);
+      if (addr) {
+        navigator.clipboard?.writeText(addr);
+        els.copyWalletBtn.textContent = t('copied');
+        setTimeout(() => {
+          if (els.copyWalletBtn) els.copyWalletBtn.textContent = t('copy');
+        }, 1200);
+      }
     });
   }
 
@@ -678,9 +1009,16 @@
       if (els.autoDuck) els.autoDuck.checked = Boolean(state.autoDuck);
       if (els.showCaptions) els.showCaptions.checked = Boolean(state.showCaptions);
 
+      if (els.subFontFamily) els.subFontFamily.value = state.subFontFamily || 'default';
       if (els.subFontSize) els.subFontSize.value = state.subFontSize;
       if (els.subBgOpacity) els.subBgOpacity.value = state.subBgOpacity;
+      if (els.subBgColorPicker) els.subBgColorPicker.value = state.subBgColor || '#080c18';
       if (els.dualSubtitles) els.dualSubtitles.checked = Boolean(state.dualSubtitles);
+      if (els.subOutline) els.subOutline.checked = state.subOutline !== false;
+      if (els.sub2FontFamily) els.sub2FontFamily.value = state.sub2FontFamily || 'inherit';
+      if (els.sub2FontSize) els.sub2FontSize.value = state.sub2FontSize;
+      if (els.sub2ColorPicker) els.sub2ColorPicker.value = state.sub2TextColor || '#e2e8f0';
+      if (els.sub2Opacity) els.sub2Opacity.value = state.sub2Opacity;
 
       switchTab(state.activeTab);
       renderKeyList();
@@ -691,9 +1029,21 @@
     });
 
     chrome.runtime.onMessage.addListener((msg) => {
-      if (msg?.type === 'STATUS_UPDATE' && msg.status) {
-        runtime = { ...runtime, ...msg.status };
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'STATUS_UPDATE') {
+        const patch = msg.status || msg;
+        runtime = { ...runtime, ...patch };
+        renderKeyList();
+        updateApiSummary(true);
         updateUI();
+      } else if (msg.type === 'CAPTIONS_UPDATE') {
+        runtime.captions = msg.captions;
+        updateUI();
+      } else if (msg.type === 'SPEED_UPDATE') {
+        if (typeof msg.effectiveSpeed === 'number') {
+          runtime.effectiveSpeed = msg.effectiveSpeed;
+          updateUI();
+        }
       }
     });
   }
