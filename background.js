@@ -5,6 +5,9 @@ let sessionStartedAt = null;
 let activeKeyIndex = 0;
 let activeTabId = null;
 let effectiveSpeed = 1.0;
+let dubbingEnabled = false;
+let subtitlesEnabled = false;
+let currentSubtitleStyle = null;
 let captionChunks = [];
 
 const MAX_CAPTION_CHUNKS = 30;
@@ -21,6 +24,9 @@ function saveSessionState() {
         startedAt: sessionStartedAt,
         activeKeyIndex,
         tabId: activeTabId,
+        dubbingEnabled,
+        subtitlesEnabled,
+        subtitleStyle: currentSubtitleStyle,
         captions: captionChunks,
       },
     })
@@ -39,6 +45,9 @@ async function hydrateSessionState() {
     sessionStartedAt = saved.startedAt || null;
     activeKeyIndex = saved.activeKeyIndex ?? 0;
     activeTabId = saved.tabId ?? null;
+    dubbingEnabled = Boolean(saved.dubbingEnabled);
+    subtitlesEnabled = Boolean(saved.subtitlesEnabled);
+    currentSubtitleStyle = saved.subtitleStyle || null;
     captionChunks = Array.isArray(saved.captions) ? saved.captions : [];
   } catch {}
 }
@@ -59,7 +68,7 @@ async function ensureOffscreenDocument() {
   await chrome.offscreen.createDocument({
     url: 'offscreen.html',
     reasons: ['USER_MEDIA', 'AUDIO_PLAYBACK'],
-    justification: 'Capture tab audio and stream live dubbed audio from Gemini Live Translate.',
+    justification: 'Capture tab audio and stream live dubbed audio and subtitles from Gemini Live Translate.',
   });
 }
 
@@ -112,10 +121,45 @@ async function stopAndCloseOffscreen() {
   } catch {}
 }
 
+async function ensureOverlayOnTab(tabId, style) {
+  if (!tabId) return;
+  try {
+    if (chrome.scripting?.executeScript) {
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ['subtitle-overlay.js'],
+      });
+    }
+    await chrome.tabs.sendMessage(tabId, {
+      type: 'SUBTITLE_SHOW',
+      style: style || currentSubtitleStyle || undefined,
+    });
+  } catch {}
+}
+
+async function hideOverlayOnTab(tabId) {
+  if (!tabId) return;
+  try {
+    await chrome.tabs.sendMessage(tabId, { type: 'SUBTITLE_HIDE' });
+  } catch {}
+}
+
+function sendSubtitleToActiveTab(kind, text) {
+  if (!subtitlesEnabled || activeTabId === null || !text) return;
+  try {
+    chrome.tabs.sendMessage(activeTabId, { type: 'SUBTITLE_TEXT', kind, text }).catch(() => {});
+  } catch {}
+}
+
 function updateActionBadge(state) {
   if (state === 'live') {
-    chrome.action.setBadgeText({ text: 'LIVE' }).catch(() => {});
-    chrome.action.setBadgeBackgroundColor({ color: '#16a34a' }).catch(() => {});
+    if (!dubbingEnabled && subtitlesEnabled) {
+      chrome.action.setBadgeText({ text: 'CC' }).catch(() => {});
+      chrome.action.setBadgeBackgroundColor({ color: '#0284c7' }).catch(() => {});
+    } else {
+      chrome.action.setBadgeText({ text: 'LIVE' }).catch(() => {});
+      chrome.action.setBadgeBackgroundColor({ color: '#16a34a' }).catch(() => {});
+    }
   } else if (state === 'connecting') {
     chrome.action.setBadgeText({ text: '...' }).catch(() => {});
     chrome.action.setBadgeBackgroundColor({ color: '#d97706' }).catch(() => {});
@@ -137,6 +181,9 @@ function broadcastStatus() {
       startedAt: sessionStartedAt,
       captions: captionChunks,
       activeKeyIndex,
+      dubbingEnabled,
+      subtitlesEnabled,
+      effectiveSpeed,
     })
     .catch(() => {});
 }
@@ -152,8 +199,16 @@ function setStatus(state, error = '') {
   if (state === 'idle' || state === 'error') {
     lastNotice = '';
   }
-  if (state === 'idle') {
-    activeTabId = null;
+  if (state === 'idle' || state === 'error') {
+    if (state === 'error') {
+      dubbingEnabled = false;
+      subtitlesEnabled = false;
+    }
+    if (state === 'idle') {
+      activeTabId = null;
+      dubbingEnabled = false;
+      subtitlesEnabled = false;
+    }
   }
   updateActionBadge(state);
   saveSessionState();
@@ -170,6 +225,8 @@ function setStatus(state, error = '') {
       lastError = live.error || '';
       sessionStartedAt = live.startedAt || sessionStartedAt;
       activeKeyIndex = live.activeKeyIndex ?? activeKeyIndex;
+      if (typeof live.dubbingEnabled === 'boolean') dubbingEnabled = live.dubbingEnabled;
+      if (typeof live.subtitlesEnabled === 'boolean') subtitlesEnabled = live.subtitlesEnabled;
       updateActionBadge(currentState);
       saveSessionState();
     }
@@ -185,19 +242,64 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     activeTabId = null;
     captionChunks = [];
     lastNotice = '';
+    dubbingEnabled = false;
+    subtitlesEnabled = false;
     stopAndCloseOffscreen().finally(() => {
       setStatus('idle');
     });
   }
 });
 
+async function startCaptureSession(tabId, config, subtitleStyle) {
+  const prevTab = activeTabId;
+  if (prevTab && prevTab !== tabId) {
+    await hideOverlayOnTab(prevTab);
+  }
+
+  captionChunks = [];
+  sessionStartedAt = null;
+  lastNotice = '';
+  activeKeyIndex = config?.activeKeyIndex ?? 0;
+  activeTabId = tabId;
+  dubbingEnabled = config.dubbingEnabled !== false;
+  subtitlesEnabled = Boolean(config.subtitlesEnabled);
+  if (subtitleStyle) currentSubtitleStyle = subtitleStyle;
+
+  setStatus('connecting');
+
+  await stopAndCloseOffscreen();
+
+  let streamId;
+  try {
+    streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId });
+  } catch {
+    await new Promise((r) => setTimeout(r, 180));
+    await stopAndCloseOffscreen();
+    streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId });
+  }
+
+  await ensureOffscreenDocument();
+
+  if (subtitlesEnabled) {
+    await ensureOverlayOnTab(tabId, currentSubtitleStyle);
+  } else {
+    await hideOverlayOnTab(tabId);
+  }
+
+  chrome.runtime.sendMessage({
+    type: 'OFFSCREEN_START',
+    streamId,
+    config,
+  });
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === 'GET_STATUS') {
     (async () => {
       await hydrateSessionState();
       const hasDoc = await hasOffscreenDocument();
-
       let liveSpeed = null;
+
       if (hasDoc) {
         const live = await queryOffscreenState();
         if (live && live.state) {
@@ -209,6 +311,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             liveSpeed = live.effectiveSpeed;
             effectiveSpeed = live.effectiveSpeed;
           }
+          if (typeof live.dubbingEnabled === 'boolean') dubbingEnabled = live.dubbingEnabled;
+          if (typeof live.subtitlesEnabled === 'boolean') subtitlesEnabled = live.subtitlesEnabled;
           updateActionBadge(currentState);
           saveSessionState();
         }
@@ -216,6 +320,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         currentState = 'idle';
         sessionStartedAt = null;
         activeTabId = null;
+        dubbingEnabled = false;
+        subtitlesEnabled = false;
         updateActionBadge('idle');
         saveSessionState();
       }
@@ -228,12 +334,17 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         captions: captionChunks,
         activeKeyIndex,
         effectiveSpeed: liveSpeed ?? effectiveSpeed,
+        dubbingEnabled,
+        subtitlesEnabled,
       });
     })();
     return true;
   }
 
   if (msg.type === 'OFFSCREEN_STATUS') {
+    if (msg.state === 'error' && activeTabId) {
+      hideOverlayOnTab(activeTabId);
+    }
     setStatus(msg.state, msg.error || '');
     return false;
   }
@@ -261,6 +372,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return false;
   }
 
+  if (msg.type === 'OFFSCREEN_SOURCE_TEXT') {
+    if (msg.text) {
+      sendSubtitleToActiveTab('source', msg.text);
+    }
+    return false;
+  }
+
   if (msg.type === 'OFFSCREEN_CAPTION') {
     if (msg.text) {
       captionChunks.push(msg.text);
@@ -269,6 +387,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       }
       saveSessionState();
       chrome.runtime.sendMessage({ type: 'CAPTIONS_UPDATE', captions: captionChunks }).catch(() => {});
+      sendSubtitleToActiveTab('translation', msg.text);
     }
     return false;
   }
@@ -276,37 +395,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === 'START_DUBBING') {
     (async () => {
       try {
-        captionChunks = [];
-        sessionStartedAt = null;
-        lastNotice = '';
-        activeKeyIndex = msg.config?.activeKeyIndex ?? 0;
-        activeTabId = msg.tabId;
-        setStatus('connecting');
-
-        // Always clean up any existing offscreen document / active stream first
-        await stopAndCloseOffscreen();
-
-        let streamId;
-        try {
-          streamId = await chrome.tabCapture.getMediaStreamId({
-            targetTabId: msg.tabId,
-          });
-        } catch (firstErr) {
-          // Wait briefly in case Chrome is still releasing the prior stream, then retry once
-          await new Promise((r) => setTimeout(r, 180));
-          await stopAndCloseOffscreen();
-          streamId = await chrome.tabCapture.getMediaStreamId({
-            targetTabId: msg.tabId,
-          });
-        }
-
-        await ensureOffscreenDocument();
-
-        chrome.runtime.sendMessage({
-          type: 'OFFSCREEN_START',
-          streamId,
-          config: msg.config,
-        });
+        await startCaptureSession(msg.tabId, msg.config, msg.subtitleStyle);
       } catch (err) {
         activeTabId = null;
         setStatus('error', err.message || 'Failed to capture tab audio.');
@@ -315,16 +404,94 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return false;
   }
 
-  if (msg.type === 'STOP_DUBBING') {
+  if (msg.type === 'SET_MODE') {
     (async () => {
+      try {
+        const nextDub = Boolean(msg.dubbingEnabled);
+        const nextSub = Boolean(msg.subtitlesEnabled);
+        if (msg.subtitleStyle) currentSubtitleStyle = msg.subtitleStyle;
+
+        if (!nextDub && !nextSub) {
+          const prevTab = activeTabId;
+          captionChunks = [];
+          lastNotice = '';
+          activeTabId = null;
+          dubbingEnabled = false;
+          subtitlesEnabled = false;
+          await hideOverlayOnTab(prevTab || msg.tabId);
+          await stopAndCloseOffscreen();
+          setStatus('idle');
+          sendResponse({ ok: true });
+          return;
+        }
+
+        const hasDoc = await hasOffscreenDocument();
+        if (!hasDoc || currentState === 'idle' || currentState === 'error' || (activeTabId && activeTabId !== msg.tabId)) {
+          await startCaptureSession(
+            msg.tabId,
+            { ...msg.config, dubbingEnabled: nextDub, subtitlesEnabled: nextSub },
+            currentSubtitleStyle
+          );
+          sendResponse({ ok: true });
+          return;
+        }
+
+        dubbingEnabled = nextDub;
+        subtitlesEnabled = nextSub;
+
+        if (subtitlesEnabled) {
+          await ensureOverlayOnTab(activeTabId, currentSubtitleStyle);
+        } else {
+          await hideOverlayOnTab(activeTabId);
+        }
+
+        chrome.runtime
+          .sendMessage({
+            type: 'OFFSCREEN_SET_MODE',
+            dubbingEnabled: nextDub,
+            subtitlesEnabled: nextSub,
+            dualSubtitles: Boolean(msg.config?.dualSubtitles),
+            showCaptions: Boolean(msg.config?.showCaptions),
+          })
+          .catch(() => {});
+
+        updateActionBadge(currentState);
+        saveSessionState();
+        broadcastStatus();
+        sendResponse({ ok: true });
+      } catch (err) {
+        setStatus('error', err.message || 'Failed to update mode.');
+        sendResponse({ ok: false, error: err.message });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.type === 'STOP_DUBBING' || msg.type === 'STOP_ALL') {
+    (async () => {
+      const prevTab = activeTabId;
       captionChunks = [];
       lastNotice = '';
       activeTabId = null;
+      dubbingEnabled = false;
+      subtitlesEnabled = false;
+      await hideOverlayOnTab(prevTab);
       await stopAndCloseOffscreen();
       setStatus('idle');
       sendResponse({ ok: true });
     })();
     return true;
+  }
+
+  if (msg.type === 'UPDATE_SUBTITLE_STYLE') {
+    currentSubtitleStyle = msg.style;
+    saveSessionState();
+    if (subtitlesEnabled && activeTabId !== null) {
+      try {
+        chrome.tabs.sendMessage(activeTabId, { type: 'SUBTITLE_STYLE', style: msg.style }).catch(() => {});
+      } catch {}
+    }
+    return false;
   }
 
   if (msg.type === 'UPDATE_MIXER') {
@@ -346,6 +513,25 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       .sendMessage({
         type: 'OFFSCREEN_TARGET_LANG',
         targetLangCode: msg.targetLangCode,
+      })
+      .catch(() => {});
+    if (subtitlesEnabled && activeTabId !== null) {
+      currentSubtitleStyle = { ...(currentSubtitleStyle || {}), targetLangCode: msg.targetLangCode };
+      try {
+        chrome.tabs
+          .sendMessage(activeTabId, { type: 'SUBTITLE_STYLE', style: currentSubtitleStyle })
+          .catch(() => {});
+      } catch {}
+    }
+    return false;
+  }
+
+  if (msg.type === 'UPDATE_SOURCE_LANG') {
+    chrome.runtime
+      .sendMessage({
+        type: 'OFFSCREEN_SOURCE_LANG',
+        sourceLangCode: msg.sourceLangCode,
+        sourceLangName: msg.sourceLangName,
       })
       .catch(() => {});
     return false;

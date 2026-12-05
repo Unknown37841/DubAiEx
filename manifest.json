@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "DubAiEx — Live Video Dubbing & AI Translator",
   "short_name": "DubAiEx",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "description": "Real-time live video dubbing and instant AI voice translator for YouTube, streams, and any tab in 35+ languages with your Gemini API keys.",
   "minimum_chrome_version": "116",
   "icons": {
@@ -15,7 +15,8 @@
     "tabCapture",
     "offscreen",
     "storage",
-    "activeTab"
+    "activeTab",
+    "scripting"
   ],
   "action": {
     "default_popup": "popup.html",

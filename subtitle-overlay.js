@@ -1,0 +1,308 @@
+(() => {
+  if (window.__dubaiexSubtitleOverlayLoaded) return;
+  window.__dubaiexSubtitleOverlayLoaded = true;
+
+  const RTL_LANGS = new Set(['fa', 'ar', 'he', 'ur', 'sd']);
+  const MAX_LINE_CHARS = 180;
+  const LINE_RESET_GAP_MS = 2200;
+  const AUTO_HIDE_MS = 5500;
+
+  let styleConfig = {
+    fontSize: 22,
+    textColor: '#ffffff',
+    bgOpacity: 72,
+    position: 'bottom', // 'bottom' | 'top'
+    dualSubtitles: false,
+    targetLangCode: 'fa',
+    sourceLangCode: 'auto',
+  };
+
+  let isActive = false;
+  let customOffset = null; // { leftPercent, topPercent } when dragged
+  let transText = '';
+  let sourceText = '';
+  let lastTransAt = 0;
+  let lastSourceAt = 0;
+  let fadeTimer = null;
+
+  // Build isolated Shadow DOM host
+  const host = document.createElement('div');
+  host.id = 'dubaiex-subtitle-host';
+  host.style.cssText =
+    'position:fixed;inset:0;pointer-events:none;z-index:2147483647;margin:0;padding:0;border:0;background:transparent;';
+
+  const shadow = host.attachShadow({ mode: 'closed' });
+
+  const styleEl = document.createElement('style');
+  styleEl.textContent = `
+    .wrap {
+      position: fixed;
+      left: 50%;
+      transform: translateX(-50%);
+      max-width: min(86vw, 920px);
+      min-width: 180px;
+      pointer-events: auto;
+      cursor: grab;
+      user-select: none;
+      transition: opacity 0.25s ease;
+      opacity: 0;
+      display: none;
+      font-family: "Inter", "Vazirmatn", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .wrap.visible {
+      display: block;
+    }
+    .wrap.shown {
+      opacity: 1;
+    }
+    .wrap.dragging {
+      cursor: grabbing;
+      transition: none;
+    }
+    .box {
+      padding: 10px 18px;
+      border-radius: 12px;
+      text-align: center;
+      line-height: 1.45;
+      font-weight: 600;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      word-wrap: break-word;
+      overflow-wrap: break-word;
+    }
+    .source-line {
+      font-size: 0.72em;
+      font-weight: 500;
+      opacity: 0.82;
+      margin-bottom: 4px;
+      color: #e2e8f0;
+      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
+      unicode-bidi: plaintext;
+    }
+    .source-line:empty {
+      display: none;
+    }
+    .trans-line {
+      text-shadow: 0 2px 6px rgba(0, 0, 0, 0.96), 0 0 2px rgba(0, 0, 0, 0.9);
+      unicode-bidi: plaintext;
+    }
+  `;
+
+  const wrap = document.createElement('div');
+  wrap.className = 'wrap';
+
+  const box = document.createElement('div');
+  box.className = 'box';
+
+  const sourceLineEl = document.createElement('div');
+  sourceLineEl.className = 'source-line';
+
+  const transLineEl = document.createElement('div');
+  transLineEl.className = 'trans-line';
+
+  box.append(sourceLineEl, transLineEl);
+  wrap.append(box);
+  shadow.append(styleEl, wrap);
+
+  function getMountTarget() {
+    const fs = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fs) {
+      if (fs.tagName === 'VIDEO') {
+        return fs.parentElement || document.body || document.documentElement;
+      }
+      return fs;
+    }
+    return document.body || document.documentElement;
+  }
+
+  function ensureMounted() {
+    const target = getMountTarget();
+    if (target && host.parentNode !== target) {
+      target.appendChild(host);
+    }
+  }
+
+  function applyStyles() {
+    const size = Math.max(14, Math.min(48, Number(styleConfig.fontSize) || 22));
+    const opacity = Math.max(0, Math.min(95, Number(styleConfig.bgOpacity ?? 72))) / 100;
+    const color = styleConfig.textColor || '#ffffff';
+
+    box.style.fontSize = `${size}px`;
+    box.style.color = color;
+    box.style.background = `rgba(8, 12, 24, ${opacity})`;
+    if (opacity < 0.08) {
+      box.style.boxShadow = 'none';
+      box.style.backdropFilter = 'none';
+      box.style.webkitBackdropFilter = 'none';
+    } else {
+      box.style.boxShadow = '0 8px 28px rgba(0, 0, 0, 0.42)';
+      box.style.backdropFilter = 'blur(6px)';
+      box.style.webkitBackdropFilter = 'blur(6px)';
+    }
+
+    const isRtl = RTL_LANGS.has((styleConfig.targetLangCode || '').split('-')[0]);
+    transLineEl.dir = isRtl ? 'rtl' : 'ltr';
+    sourceLineEl.style.display = styleConfig.dualSubtitles ? '' : 'none';
+
+    if (customOffset) {
+      wrap.style.left = `${customOffset.leftPercent}%`;
+      wrap.style.top = `${customOffset.topPercent}%`;
+      wrap.style.bottom = 'auto';
+      wrap.style.transform = 'translate(-50%, -50%)';
+    } else if (styleConfig.position === 'top') {
+      wrap.style.left = '50%';
+      wrap.style.top = '7%';
+      wrap.style.bottom = 'auto';
+      wrap.style.transform = 'translateX(-50%)';
+    } else {
+      wrap.style.left = '50%';
+      wrap.style.top = 'auto';
+      wrap.style.bottom = '8%';
+      wrap.style.transform = 'translateX(-50%)';
+    }
+  }
+
+  function scheduleFadeOut() {
+    if (fadeTimer) {
+      clearTimeout(fadeTimer);
+    }
+    fadeTimer = setTimeout(() => {
+      fadeTimer = null;
+      wrap.classList.remove('shown');
+    }, AUTO_HIDE_MS);
+  }
+
+  function smartAppend(existing, incoming, lastTime) {
+    const clean = incoming.trim();
+    if (!clean) return existing;
+
+    const now = Date.now();
+    let base = now - lastTime > LINE_RESET_GAP_MS ? '' : existing;
+
+    if (!base) return clean;
+
+    const joined = `${base} ${clean}`;
+    if (joined.length > MAX_LINE_CHARS) {
+      // Keep the most recent tail around sentence boundary or word boundary
+      const trimmed = joined.slice(-MAX_LINE_CHARS);
+      const firstSpace = trimmed.indexOf(' ');
+      return firstSpace > 0 && firstSpace < 30 ? trimmed.slice(firstSpace + 1) : trimmed;
+    }
+    return joined;
+  }
+
+  function renderSubtitleText() {
+    if (!isActive) return;
+    ensureMounted();
+    wrap.classList.add('visible');
+
+    transLineEl.textContent = transText;
+    sourceLineEl.textContent = styleConfig.dualSubtitles ? sourceText : '';
+
+    if (transText || (styleConfig.dualSubtitles && sourceText)) {
+      wrap.classList.add('shown');
+      scheduleFadeOut();
+    }
+  }
+
+  // Drag-to-reposition support
+  let dragState = null;
+  wrap.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    const rect = wrap.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    dragState = {
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: cx,
+      originY: cy,
+    };
+    wrap.classList.add('dragging');
+    wrap.setPointerCapture(e.pointerId);
+  });
+
+  wrap.addEventListener('pointermove', (e) => {
+    if (!dragState) return;
+    const dx = e.clientX - dragState.startX;
+    const dy = e.clientY - dragState.startY;
+    const nx = Math.max(10, Math.min(90, ((dragState.originX + dx) / window.innerWidth) * 100));
+    const ny = Math.max(6, Math.min(94, ((dragState.originY + dy) / window.innerHeight) * 100));
+    customOffset = { leftPercent: nx, topPercent: ny };
+    applyStyles();
+  });
+
+  wrap.addEventListener('pointerup', (e) => {
+    if (!dragState) return;
+    dragState = null;
+    wrap.classList.remove('dragging');
+    try {
+      wrap.releasePointerCapture(e.pointerId);
+    } catch {}
+  });
+
+  document.addEventListener('fullscreenchange', () => {
+    if (isActive) ensureMounted();
+  });
+  document.addEventListener('webkitfullscreenchange', () => {
+    if (isActive) ensureMounted();
+  });
+
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (!msg || typeof msg !== 'object') return;
+
+    if (msg.type === 'SUBTITLE_SHOW') {
+      isActive = true;
+      if (msg.style) {
+        styleConfig = { ...styleConfig, ...msg.style };
+      }
+      ensureMounted();
+      applyStyles();
+      wrap.classList.add('visible');
+      if (msg.hintText && !transText) {
+        transLineEl.textContent = msg.hintText;
+        wrap.classList.add('shown');
+        scheduleFadeOut();
+      }
+    } else if (msg.type === 'SUBTITLE_STYLE') {
+      const prevPos = styleConfig.position;
+      if (msg.style) {
+        styleConfig = { ...styleConfig, ...msg.style };
+      }
+      if (msg.style?.position && msg.style.position !== prevPos) {
+        customOffset = null; // Snap back cleanly when user clicks Top/Bottom preset
+      }
+      applyStyles();
+      if (isActive) {
+        wrap.classList.add('visible');
+        if (transText || (styleConfig.dualSubtitles && sourceText)) {
+          wrap.classList.add('shown');
+          scheduleFadeOut();
+        }
+      }
+    } else if (msg.type === 'SUBTITLE_TEXT') {
+      if (!isActive) return;
+      if (msg.kind === 'source') {
+        sourceText = smartAppend(sourceText, msg.text || '', lastSourceAt);
+        lastSourceAt = Date.now();
+      } else {
+        transText = smartAppend(transText, msg.text || '', lastTransAt);
+        lastTransAt = Date.now();
+      }
+      renderSubtitleText();
+    } else if (msg.type === 'SUBTITLE_HIDE') {
+      isActive = false;
+      transText = '';
+      sourceText = '';
+      if (fadeTimer) {
+        clearTimeout(fadeTimer);
+        fadeTimer = null;
+      }
+      wrap.classList.remove('shown', 'visible');
+      if (host.parentNode) {
+        host.remove();
+      }
+    }
+  });
+})();

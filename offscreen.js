@@ -57,6 +57,7 @@ let failedKeyCountInCycle = 0;
 let triedResumption = false;
 
 // Mixer & speed state
+let audioOutputEnabled = true;
 let baseOrigVolume = 0.15;
 let dubVolume = 1.0;
 let autoDuckEnabled = true;
@@ -90,6 +91,10 @@ function reportStatus(state, error = '') {
 
 function reportCaption(text) {
   chrome.runtime.sendMessage({ type: 'OFFSCREEN_CAPTION', text }).catch(() => {});
+}
+
+function reportSourceCaption(text) {
+  chrome.runtime.sendMessage({ type: 'OFFSCREEN_SOURCE_TEXT', text }).catch(() => {});
 }
 
 function reportKeySwitch(activeKeyIndex, notice) {
@@ -197,6 +202,11 @@ function floatToInt16Buffer(float32) {
 
 function applyMonitorGain() {
   if (!monitorGainNode || !inputAudioCtx) return;
+  if (!audioOutputEnabled) {
+    // Subtitles-only mode: keep original video audio at 100%
+    monitorGainNode.gain.setTargetAtTime(1.0, inputAudioCtx.currentTime, 0.06);
+    return;
+  }
   const factor = autoDuckEnabled && isDuckingActive ? 0.35 : 1.0;
   const target = Math.max(0, Math.min(1, baseOrigVolume * factor));
   monitorGainNode.gain.setTargetAtTime(target, inputAudioCtx.currentTime, 0.06);
@@ -469,7 +479,7 @@ function trimEmergencyBudget() {
 }
 
 function enqueueDubAudio(pcmBuffer, sampleRate) {
-  if (pcmBuffer.byteLength < 2 || !playbackWorklet) return;
+  if (!audioOutputEnabled || pcmBuffer.byteLength < 2 || !playbackWorklet) return;
 
   const int16 = new Int16Array(pcmBuffer);
   let incoming = new Float32Array(int16.length);
@@ -552,8 +562,23 @@ function buildSetupPayload(config) {
     },
   };
 
-  if (config.showCaptions) {
+  if (config.sourceLangCode && config.sourceLangCode !== 'auto') {
+    const langLabel = config.sourceLangName || config.sourceLangCode;
+    setup.systemInstruction = {
+      parts: [
+        {
+          text: `The primary spoken source language in the incoming audio is ${langLabel}. Prioritize accurate speech recognition and natural translation from ${langLabel}.`,
+        },
+      ],
+    };
+  }
+
+  if (config.showCaptions || config.subtitlesEnabled) {
     setup.outputAudioTranscription = {};
+  }
+
+  if (config.subtitlesEnabled && config.dualSubtitles) {
+    setup.inputAudioTranscription = {};
   }
 
   return { setup };
@@ -653,26 +678,33 @@ function openWebSocket(config) {
       }
 
       const serverContent = msg.serverContent ?? msg.server_content;
+      const inTrans = serverContent?.inputTranscription ?? serverContent?.input_transcription;
+      if (inTrans?.text && inTrans.text.trim()) {
+        reportSourceCaption(inTrans.text.trim());
+      }
+
       const outTrans = serverContent?.outputTranscription ?? serverContent?.output_transcription;
       if (outTrans?.text && outTrans.text.trim()) {
         reportCaption(outTrans.text.trim());
       }
 
-      const parts = serverContent?.modelTurn?.parts ?? serverContent?.model_turn?.parts ?? [];
-      for (const part of parts) {
-        const inline = part.inlineData ?? part.inline_data;
-        if (!inline?.data) continue;
-        const rate = parseSampleRate(inline.mimeType ?? inline.mime_type);
-        const pcm = base64ToArrayBuffer(inline.data);
-        enqueueDubAudio(pcm, rate);
-      }
-
-      if (serverContent?.turnComplete || serverContent?.turn_complete) {
-        if (tailFlushTimer) {
-          clearTimeout(tailFlushTimer);
-          tailFlushTimer = null;
+      if (audioOutputEnabled) {
+        const parts = serverContent?.modelTurn?.parts ?? serverContent?.model_turn?.parts ?? [];
+        for (const part of parts) {
+          const inline = part.inlineData ?? part.inline_data;
+          if (!inline?.data) continue;
+          const rate = parseSampleRate(inline.mimeType ?? inline.mime_type);
+          const pcm = base64ToArrayBuffer(inline.data);
+          enqueueDubAudio(pcm, rate);
         }
-        flushWsolaTail();
+
+        if (serverContent?.turnComplete || serverContent?.turn_complete) {
+          if (tailFlushTimer) {
+            clearTimeout(tailFlushTimer);
+            tailFlushTimer = null;
+          }
+          flushWsolaTail();
+        }
       }
     } catch (err) {
       console.error('[DubAiEx] Message error:', err);
@@ -803,6 +835,7 @@ async function startDubbing(streamId, config) {
   };
   baseOrigVolume = config.origVolume ?? 0.15;
   dubVolume = config.dubVolume ?? 1.0;
+  audioOutputEnabled = config.dubbingEnabled !== false;
   autoDuckEnabled = config.autoDuck !== false;
   autoSpeedEnabled = config.autoSpeed !== false;
   manualSpeed = clampSpeed(config.dubSpeed ?? 1.0);
@@ -828,7 +861,7 @@ async function startDubbing(streamId, config) {
     sourceNode = inputAudioCtx.createMediaStreamSource(mediaStream);
 
     monitorGainNode = inputAudioCtx.createGain();
-    monitorGainNode.gain.value = baseOrigVolume;
+    monitorGainNode.gain.value = audioOutputEnabled ? baseOrigVolume : 1.0;
     sourceNode.connect(monitorGainNode);
     monitorGainNode.connect(inputAudioCtx.destination);
 
@@ -920,8 +953,44 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       startedAt: offscreenStartedAt,
       activeKeyIndex: activeConfig?.activeKeyIndex ?? 0,
       effectiveSpeed: autoSpeedEnabled ? Math.round(currentAutoSpeed * 20) / 20 : manualSpeed,
+      dubbingEnabled: audioOutputEnabled,
+      subtitlesEnabled: Boolean(activeConfig?.subtitlesEnabled),
     });
     return false;
+  } else if (msg.type === 'OFFSCREEN_SET_MODE') {
+    if (!activeConfig) return;
+    const prevNeedOut = Boolean(activeConfig.showCaptions || activeConfig.subtitlesEnabled);
+    const prevNeedIn = Boolean(activeConfig.subtitlesEnabled && activeConfig.dualSubtitles);
+
+    if (typeof msg.dubbingEnabled === 'boolean') {
+      audioOutputEnabled = msg.dubbingEnabled;
+      activeConfig.dubbingEnabled = msg.dubbingEnabled;
+      if (!audioOutputEnabled) {
+        flushPlayback();
+      }
+      applyMonitorGain();
+    }
+    if (typeof msg.subtitlesEnabled === 'boolean') {
+      activeConfig.subtitlesEnabled = msg.subtitlesEnabled;
+    }
+    if (typeof msg.dualSubtitles === 'boolean') {
+      activeConfig.dualSubtitles = msg.dualSubtitles;
+    }
+    if (typeof msg.showCaptions === 'boolean') {
+      activeConfig.showCaptions = msg.showCaptions;
+    }
+
+    const nextNeedOut = Boolean(activeConfig.showCaptions || activeConfig.subtitlesEnabled);
+    const nextNeedIn = Boolean(activeConfig.subtitlesEnabled && activeConfig.dualSubtitles);
+    if ((!prevNeedOut && nextNeedOut) || prevNeedIn !== nextNeedIn) {
+      resetStreamForConfigChange();
+    }
+  } else if (msg.type === 'OFFSCREEN_SOURCE_LANG') {
+    if (activeConfig && msg.sourceLangCode && activeConfig.sourceLangCode !== msg.sourceLangCode) {
+      activeConfig.sourceLangCode = msg.sourceLangCode;
+      activeConfig.sourceLangName = msg.sourceLangName || '';
+      resetStreamForConfigChange();
+    }
   } else if (msg.type === 'OFFSCREEN_START') {
     startDubbing(msg.streamId, msg.config);
   } else if (msg.type === 'OFFSCREEN_STOP') {

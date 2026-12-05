@@ -13,7 +13,7 @@
         <img src="icons/icon32.png" alt="DubAiEx" class="brand-icon" />
         <div class="brand-text">
           <h1>DubAiEx</h1>
-          <span class="subtitle" data-i18n="subtitle">Live Video Dubbing</span>
+          <span class="subtitle" data-i18n="subtitle">Live Dubbing &amp; Subtitles</span>
         </div>
       </div>
       <div class="topbar-actions">
@@ -77,55 +77,91 @@
       </div>
     </section>
 
-    <!-- Language & Voice Card -->
-    <section class="card">
-      <div class="grid-2">
-        <div class="field">
-          <label for="targetLang" data-i18n="translateTo">Translate To</label>
-          <select id="targetLang">
-            <option value="fa">🇮🇷 Persian (فارسی)</option>
-            <option value="en">🇺🇸 English</option>
-            <option value="ar">🇸🇦 Arabic (العربية)</option>
-            <option value="tr">🇹🇷 Turkish (Türkçe)</option>
-            <option value="de">🇩🇪 German (Deutsch)</option>
-            <option value="fr">🇫🇷 French (Français)</option>
-            <option value="es">🇪🇸 Spanish (Español)</option>
-            <option value="it">🇮🇹 Italian (Italiano)</option>
-            <option value="pt-BR">🇧🇷 Portuguese (Português)</option>
-            <option value="ru">🇷🇺 Russian (Русский)</option>
-            <option value="uk">🇺🇦 Ukrainian (Українська)</option>
-            <option value="ja">🇯🇵 Japanese (日本語)</option>
-            <option value="ko">🇰🇷 Korean (한국어)</option>
-            <option value="zh-Hans">🇨🇳 Chinese Simplified (简体中文)</option>
-            <option value="zh-Hant">🇹🇼 Chinese Traditional (繁體中文)</option>
-            <option value="hi">🇮🇳 Hindi (हिन्दी)</option>
-            <option value="ur">🇵🇰 Urdu (اردو)</option>
-            <option value="bn">🇧🇩 Bengali (বাংলা)</option>
-            <option value="id">🇮🇩 Indonesian (Bahasa)</option>
-            <option value="ms">🇲🇾 Malay (Bahasa Melayu)</option>
-            <option value="vi">🇻🇳 Vietnamese (Tiếng Việt)</option>
-            <option value="th">🇹🇭 Thai (ไทย)</option>
-            <option value="nl">🇳🇱 Dutch (Nederlands)</option>
-            <option value="pl">🇵🇱 Polish (Polski)</option>
-            <option value="sv">🇸🇪 Swedish (Svenska)</option>
-            <option value="no">🇳🇴 Norwegian (Norsk)</option>
-            <option value="da">🇩🇰 Danish (Dansk)</option>
-            <option value="fi">🇫🇮 Finnish (Suomi)</option>
-            <option value="cs">🇨🇿 Czech (Čeština)</option>
-            <option value="el">🇬🇷 Greek (Ελληνικά)</option>
-            <option value="he">🇮🇱 Hebrew (עברית)</option>
-            <option value="ro">🇷🇴 Romanian (Română)</option>
-            <option value="hu">🇭🇺 Hungarian (Magyar)</option>
-            <option value="az">🇦🇿 Azerbaijani (Azərbaycan)</option>
-            <option value="hy">🇦🇲 Armenian (Հայերեն)</option>
-            <option value="ka">🇬🇪 Georgian (ქართული)</option>
-            <option value="kk">🇰🇿 Kazakh (Қазақ)</option>
-            <option value="uz">🇺🇿 Uzbek (Oʻzbek)</option>
-            <option value="sw">🇰🇪 Swahili (Kiswahili)</option>
-          </select>
+    <!-- Mode Tabs -->
+    <nav class="mode-tabs" role="tablist">
+      <button type="button" id="tabDubBtn" class="mode-tab active" role="tab" aria-selected="true">
+        <span class="tab-dot" id="dubTabDot"></span>
+        <span data-i18n="tabDubbing">🎙️ Live Dubbing</span>
+      </button>
+      <button type="button" id="tabSubBtn" class="mode-tab" role="tab" aria-selected="false">
+        <span class="tab-dot" id="subTabDot"></span>
+        <span data-i18n="tabSubtitles">💬 Live Subtitles</span>
+      </button>
+    </nav>
+
+    <!-- TAB 1: Live Dubbing Panel -->
+    <div id="dubPanel" class="tab-panel">
+      <section class="card">
+        <div class="grid-2">
+          <div class="field">
+            <label for="sourceLang" data-i18n="sourceLang">Source Language</label>
+            <select id="sourceLang">
+              <option value="auto" data-i18n="sourceAuto">🌐 Auto Detect</option>
+              <option value="en">🇺🇸 English</option>
+              <option value="fa">🇮🇷 Persian (فارسی)</option>
+              <option value="ar">🇸🇦 Arabic (العربية)</option>
+              <option value="tr">🇹🇷 Turkish (Türkçe)</option>
+              <option value="es">🇪🇸 Spanish (Español)</option>
+              <option value="fr">🇫🇷 French (Français)</option>
+              <option value="de">🇩🇪 German (Deutsch)</option>
+              <option value="ru">🇷🇺 Russian (Русский)</option>
+              <option value="ja">🇯🇵 Japanese (日本語)</option>
+              <option value="ko">🇰🇷 Korean (한국어)</option>
+              <option value="zh-Hans">🇨🇳 Chinese (中文)</option>
+              <option value="it">🇮🇹 Italian (Italiano)</option>
+              <option value="pt-BR">🇧🇷 Portuguese</option>
+              <option value="hi">🇮🇳 Hindi (हिन्दी)</option>
+              <option value="uk">🇺🇦 Ukrainian</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="targetLang" data-i18n="translateTo">Translate To</label>
+            <select id="targetLang">
+              <option value="fa">🇮🇷 Persian (فارسی)</option>
+              <option value="en">🇺🇸 English</option>
+              <option value="ar">🇸🇦 Arabic (العربية)</option>
+              <option value="tr">🇹🇷 Turkish (Türkçe)</option>
+              <option value="de">🇩🇪 German (Deutsch)</option>
+              <option value="fr">🇫🇷 French (Français)</option>
+              <option value="es">🇪🇸 Spanish (Español)</option>
+              <option value="it">🇮🇹 Italian (Italiano)</option>
+              <option value="pt-BR">🇧🇷 Portuguese (Português)</option>
+              <option value="ru">🇷🇺 Russian (Русский)</option>
+              <option value="uk">🇺🇦 Ukrainian (Українська)</option>
+              <option value="ja">🇯🇵 Japanese (日本語)</option>
+              <option value="ko">🇰🇷 Korean (한국어)</option>
+              <option value="zh-Hans">🇨🇳 Chinese Simplified (简体中文)</option>
+              <option value="zh-Hant">🇹🇼 Chinese Traditional (繁體中文)</option>
+              <option value="hi">🇮🇳 Hindi (हिन्दी)</option>
+              <option value="ur">🇵🇰 Urdu (اردو)</option>
+              <option value="bn">🇧🇩 Bengali (বাংলা)</option>
+              <option value="id">🇮🇩 Indonesian (Bahasa)</option>
+              <option value="ms">🇲🇾 Malay (Bahasa Melayu)</option>
+              <option value="vi">🇻🇳 Vietnamese (Tiếng Việt)</option>
+              <option value="th">🇹🇭 Thai (ไทย)</option>
+              <option value="nl">🇳🇱 Dutch (Nederlands)</option>
+              <option value="pl">🇵🇱 Polish (Polski)</option>
+              <option value="sv">🇸🇪 Swedish (Svenska)</option>
+              <option value="no">🇳🇴 Norwegian (Norsk)</option>
+              <option value="da">🇩🇰 Danish (Dansk)</option>
+              <option value="fi">🇫🇮 Finnish (Suomi)</option>
+              <option value="cs">🇨🇿 Czech (Čeština)</option>
+              <option value="el">🇬🇷 Greek (Ελληνικά)</option>
+              <option value="he">🇮🇱 Hebrew (עברית)</option>
+              <option value="ro">🇷🇴 Romanian (Română)</option>
+              <option value="hu">🇭🇺 Hungarian (Magyar)</option>
+              <option value="az">🇦🇿 Azerbaijani (Azərbaycan)</option>
+              <option value="hy">🇦🇲 Armenian (Հայերեն)</option>
+              <option value="ka">🇬🇪 Georgian (ქართული)</option>
+              <option value="kk">🇰🇿 Kazakh (Қазақ)</option>
+              <option value="uz">🇺🇿 Uzbek (Oʻzbek)</option>
+              <option value="sw">🇰🇪 Swahili (Kiswahili)</option>
+            </select>
+          </div>
         </div>
 
-        <div class="field">
+        <div class="field mt-8">
           <label for="voiceName" data-i18n="voiceStyle">Voice Style</label>
           <div class="voice-row">
             <select id="voiceName">
@@ -146,85 +182,159 @@
             </button>
           </div>
         </div>
-      </div>
-    </section>
+      </section>
 
-    <!-- Audio Mixer Card -->
-    <section class="card mixer-card">
-      <div class="slider-block">
-        <div class="slider-header">
-          <label for="origVolume" data-i18n="origAudio">Original Video Audio</label>
-          <div class="presets">
-            <button type="button" class="preset-btn" data-vol="0" data-i18n="mute">Mute</button>
-            <button type="button" class="preset-btn" data-vol="15">15%</button>
-            <button type="button" class="preset-btn" data-vol="40">40%</button>
-            <span class="val-pill" id="origVolumeVal">15%</span>
+      <!-- Audio & Speed Mixer Card -->
+      <section class="card mixer-card">
+        <div class="slider-block">
+          <div class="slider-header">
+            <label for="origVolume" data-i18n="origAudio">Original Video Audio</label>
+            <div class="presets">
+              <button type="button" class="preset-btn" data-vol="0" data-i18n="mute">Mute</button>
+              <button type="button" class="preset-btn" data-vol="15">15%</button>
+              <button type="button" class="preset-btn" data-vol="40">40%</button>
+              <span class="val-pill" id="origVolumeVal">15%</span>
+            </div>
+          </div>
+          <input type="range" id="origVolume" min="0" max="100" value="15" />
+        </div>
+
+        <div class="slider-block">
+          <div class="slider-header">
+            <label for="dubVolume" data-i18n="dubAudio">Dubbed Voice Volume</label>
+            <span class="val-pill accent" id="dubVolumeVal">100%</span>
+          </div>
+          <input type="range" id="dubVolume" min="50" max="150" value="100" />
+        </div>
+
+        <div class="slider-block">
+          <div class="slider-header">
+            <label for="dubSpeed" data-i18n="dubSpeed">Dubbing Speed</label>
+            <div class="presets">
+              <button type="button" id="autoSpeedBtn" class="preset-btn active" data-i18n="autoSpeedBtn">Auto</button>
+              <button type="button" class="preset-btn" data-speed="1">1x</button>
+              <button type="button" class="preset-btn" data-speed="1.5">1.5x</button>
+              <button type="button" class="preset-btn" data-speed="2">2x</button>
+              <span class="val-pill speed-pill" id="dubSpeedVal">Auto</span>
+            </div>
+          </div>
+          <input type="range" id="dubSpeed" min="1" max="3" step="0.05" value="1" />
+        </div>
+
+        <div class="toggles-row">
+          <label class="switch-label">
+            <input type="checkbox" id="autoDuck" checked />
+            <span class="switch-track"></span>
+            <span data-i18n="autoDuck">Auto-dip video during speech</span>
+          </label>
+
+          <label class="switch-label">
+            <input type="checkbox" id="showCaptions" checked />
+            <span class="switch-track"></span>
+            <span data-i18n="liveCaptions">Transcript Box</span>
+          </label>
+        </div>
+      </section>
+
+      <!-- Popup Transcript Box -->
+      <section class="card captions-card hidden" id="captionsCard">
+        <div class="captions-header">
+          <span class="captions-title" data-i18n="liveTranscript">Live Transcript</span>
+          <button type="button" id="copyCaptionsBtn" class="text-btn" data-i18n="copy">Copy</button>
+        </div>
+        <div class="captions-body" id="captionsBody">
+          <span class="captions-placeholder" data-i18n="waitingSpeech">Waiting for speech...</span>
+        </div>
+      </section>
+
+      <button id="toggleBtn" class="cta-btn">
+        <span class="wave-bars" id="waveBars">
+          <span></span><span></span><span></span><span></span>
+        </span>
+        <span id="ctaLabel">Start Live Dubbing</span>
+      </button>
+    </div>
+
+    <!-- TAB 2: Live On-Page Subtitles Panel -->
+    <div id="subPanel" class="tab-panel hidden">
+      <section class="card">
+        <div class="grid-2">
+          <div class="field">
+            <label for="subSourceLang" data-i18n="sourceLang">Source Language</label>
+            <select id="subSourceLang"></select>
+          </div>
+          <div class="field">
+            <label for="subTargetLang" data-i18n="subtitleLang">Subtitle Language</label>
+            <select id="subTargetLang"></select>
           </div>
         </div>
-        <input type="range" id="origVolume" min="0" max="100" value="15" />
-      </div>
+      </section>
 
-      <div class="slider-block">
-        <div class="slider-header">
-          <label for="dubVolume" data-i18n="dubAudio">Dubbed Voice Volume</label>
-          <span class="val-pill accent" id="dubVolumeVal">100%</span>
-        </div>
-        <input type="range" id="dubVolume" min="50" max="150" value="100" />
-      </div>
-
-      <div class="slider-block">
-        <div class="slider-header">
-          <label for="dubSpeed" data-i18n="dubSpeed">Dubbing Speed</label>
-          <div class="presets">
-            <button type="button" id="autoSpeedBtn" class="preset-btn active" data-i18n="autoSpeedBtn">Auto</button>
-            <button type="button" class="preset-btn" data-speed="1">1x</button>
-            <button type="button" class="preset-btn" data-speed="1.5">1.5x</button>
-            <button type="button" class="preset-btn" data-speed="2">2x</button>
-            <span class="val-pill speed-pill" id="dubSpeedVal">Auto</span>
+      <!-- Subtitle Style Card -->
+      <section class="card mixer-card">
+        <div class="sub-preview-stage" id="subPreviewStage">
+          <div class="sub-preview-box" id="subPreviewBox" data-i18n="subSample">
+            Live Subtitle Preview • Drag on video
           </div>
         </div>
-        <input type="range" id="dubSpeed" min="1" max="3" step="0.05" value="1" />
-      </div>
 
-      <div class="toggles-row">
-        <label class="switch-label">
-          <input type="checkbox" id="autoDuck" checked />
-          <span class="switch-track"></span>
-          <span data-i18n="autoDuck">Auto-dip video during speech</span>
-        </label>
+        <div class="slider-block">
+          <div class="slider-header">
+            <label for="subFontSize" data-i18n="subFontSize">Text Size</label>
+            <span class="val-pill" id="subFontSizeVal">22px</span>
+          </div>
+          <input type="range" id="subFontSize" min="14" max="44" step="1" value="22" />
+        </div>
 
-        <label class="switch-label">
-          <input type="checkbox" id="showCaptions" checked />
-          <span class="switch-track"></span>
-          <span data-i18n="liveCaptions">Live Captions</span>
-        </label>
-      </div>
-    </section>
+        <div class="slider-block">
+          <div class="slider-header">
+            <label for="subBgOpacity" data-i18n="subBgOpacity">Background Opacity</label>
+            <span class="val-pill" id="subBgOpacityVal">72%</span>
+          </div>
+          <input type="range" id="subBgOpacity" min="0" max="95" step="5" value="72" />
+        </div>
 
-    <!-- Live Captions Box -->
-    <section class="card captions-card hidden" id="captionsCard">
-      <div class="captions-header">
-        <span class="captions-title" data-i18n="liveTranscript">Live Transcript</span>
-        <button type="button" id="copyCaptionsBtn" class="text-btn" data-i18n="copy">Copy</button>
-      </div>
-      <div class="captions-body" id="captionsBody">
-        <span class="captions-placeholder" data-i18n="waitingSpeech">Waiting for speech...</span>
-      </div>
-    </section>
+        <div class="color-pos-row">
+          <div class="color-group">
+            <label data-i18n="subTextColor">Text Color</label>
+            <div class="swatches">
+              <button type="button" class="swatch active" data-color="#ffffff" style="background:#ffffff" title="White"></button>
+              <button type="button" class="swatch" data-color="#fde047" style="background:#fde047" title="Yellow"></button>
+              <button type="button" class="swatch" data-color="#38bdf8" style="background:#38bdf8" title="Cyan"></button>
+              <button type="button" class="swatch" data-color="#4ade80" style="background:#4ade80" title="Green"></button>
+              <button type="button" class="swatch" data-color="#fb7185" style="background:#fb7185" title="Pink"></button>
+              <input type="color" id="subColorPicker" class="color-picker" value="#ffffff" title="Custom color" />
+            </div>
+          </div>
+
+          <div class="pos-group">
+            <label data-i18n="subPosition">Position</label>
+            <div class="pos-pills">
+              <button type="button" id="posBottomBtn" class="preset-btn active" data-pos="bottom" data-i18n="posBottom">Bottom</button>
+              <button type="button" id="posTopBtn" class="preset-btn" data-pos="top" data-i18n="posTop">Top</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="toggles-row">
+          <label class="switch-label">
+            <input type="checkbox" id="dualSubtitles" />
+            <span class="switch-track"></span>
+            <span data-i18n="dualSubtitles">Dual (Source + Translation)</span>
+          </label>
+        </div>
+      </section>
+
+      <button id="toggleSubBtn" class="cta-btn sub-cta">
+        <span id="subCtaLabel" data-i18n="subStart">Start Live Subtitles</span>
+      </button>
+    </div>
 
     <!-- Notice / Failover / Preview Info -->
     <div id="infoBox" class="info-box hidden"></div>
 
     <!-- Error Banner -->
     <div id="errorBox" class="error-box hidden"></div>
-
-    <!-- Main Action Button -->
-    <button id="toggleBtn" class="cta-btn">
-      <span class="wave-bars" id="waveBars">
-        <span></span><span></span><span></span><span></span>
-      </span>
-      <span id="ctaLabel">Start Live Dubbing</span>
-    </button>
   </div>
 
   <!-- Donate Modal -->
