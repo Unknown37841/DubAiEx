@@ -121,8 +121,34 @@ async function stopAndCloseOffscreen() {
   } catch {}
 }
 
+const subtitlePorts = new Set();
+
+function disconnectAllSubtitlePorts() {
+  for (const port of subtitlePorts) {
+    try {
+      port.disconnect();
+    } catch {}
+  }
+  subtitlePorts.clear();
+}
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'dubaiex-subtitle-keepalive') return;
+  const senderTabId = port.sender?.tab?.id;
+  if (!subtitlesEnabled || (activeTabId !== null && senderTabId && senderTabId !== activeTabId)) {
+    try {
+      port.disconnect();
+    } catch {}
+    return;
+  }
+  subtitlePorts.add(port);
+  port.onDisconnect.addListener(() => {
+    subtitlePorts.delete(port);
+  });
+});
+
 async function ensureOverlayOnTab(tabId, style) {
-  if (!tabId) return;
+  if (!tabId || !subtitlesEnabled) return;
   try {
     if (chrome.scripting?.executeScript) {
       try {
@@ -137,6 +163,7 @@ async function ensureOverlayOnTab(tabId, style) {
         });
       }
     }
+    if (!subtitlesEnabled || activeTabId !== tabId) return;
     await chrome.tabs.sendMessage(tabId, {
       type: 'SUBTITLE_SHOW',
       style: style || currentSubtitleStyle || undefined,
@@ -146,6 +173,7 @@ async function ensureOverlayOnTab(tabId, style) {
 }
 
 async function hideOverlayOnTab(tabId) {
+  disconnectAllSubtitlePorts();
   let targetId = tabId;
   if (!targetId) {
     try {
@@ -154,9 +182,24 @@ async function hideOverlayOnTab(tabId) {
     } catch {}
   }
   if (!targetId) return;
+  let sent = false;
   try {
     await chrome.tabs.sendMessage(targetId, { type: 'SUBTITLE_HIDE' });
+    sent = true;
   } catch {}
+  if (!sent && chrome.scripting?.executeScript) {
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId: targetId, allFrames: true },
+        func: () => {
+          try {
+            window.__dubaiexTeardown?.();
+          } catch {}
+          document.querySelectorAll('#dubaiex-subtitle-host').forEach((el) => el.remove());
+        },
+      });
+    } catch {}
+  }
 }
 
 function sendSubtitleToActiveTab(kind, text) {
@@ -215,14 +258,20 @@ function setStatus(state, error = '') {
     lastNotice = '';
   }
   if (state === 'idle' || state === 'error') {
+    const prevTab = activeTabId;
     if (state === 'error') {
       dubbingEnabled = false;
       subtitlesEnabled = false;
+      disconnectAllSubtitlePorts();
     }
     if (state === 'idle') {
       activeTabId = null;
       dubbingEnabled = false;
       subtitlesEnabled = false;
+      disconnectAllSubtitlePorts();
+    }
+    if (prevTab) {
+      hideOverlayOnTab(prevTab);
     }
   }
   updateActionBadge(state);
@@ -347,11 +396,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           saveSessionState();
         }
       } else if (currentState === 'live' || currentState === 'connecting') {
+        const prevTab = activeTabId;
         currentState = 'idle';
         sessionStartedAt = null;
         activeTabId = null;
         dubbingEnabled = false;
         subtitlesEnabled = false;
+        hideOverlayOnTab(prevTab);
         updateActionBadge('idle');
         saveSessionState();
       }

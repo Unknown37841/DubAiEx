@@ -1,4 +1,4 @@
-// popup.js — DubAiEx v1.5.2 Popup Controller
+// popup.js — DubAiEx v1.5.3 Popup Controller
 (() => {
   'use strict';
 

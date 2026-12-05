@@ -1,6 +1,12 @@
 (() => {
-  if (window.__dubaiexSubtitleOverlayLoaded) return;
+  const OVERLAY_VERSION = '1.5.3';
+  if (window.__dubaiexSubtitleOverlayLoaded && window.__dubaiexOverlayVersion === OVERLAY_VERSION) return;
+  try {
+    window.__dubaiexTeardown?.();
+  } catch {}
+  document.querySelectorAll('#dubaiex-subtitle-host').forEach((el) => el.remove());
   window.__dubaiexSubtitleOverlayLoaded = true;
+  window.__dubaiexOverlayVersion = OVERLAY_VERSION;
 
   const RTL_LANGS = new Set(['fa', 'ar', 'he', 'ur', 'sd']);
   const LINE_MAX_CHARS = 64;
@@ -9,6 +15,7 @@
   const LONG_SILENCE_MS = 11000;
   const PREV_LINE_EXPIRE_MS = 14000;
   const SENTENCE_PAUSE_MS = 950;
+  const HINT_HIDE_MS = 3200;
   const AUTO_HIDE_MS = 7500;
   const FONT_MAP = {
     default: '"Inter", "Vazirmatn", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
@@ -296,8 +303,53 @@
     cue.lastAt = 0;
   }
 
+  let keepalivePort = null;
+  let watchdogTimer = null;
+
+  function connectKeepalive() {
+    if (keepalivePort || !chrome.runtime?.connect) return;
+    try {
+      const port = chrome.runtime.connect({ name: 'dubaiex-subtitle-keepalive' });
+      keepalivePort = port;
+      port.onDisconnect.addListener(() => {
+        if (keepalivePort === port) {
+          keepalivePort = null;
+        }
+        teardownOverlay();
+      });
+    } catch {
+      teardownOverlay();
+    }
+    if (!watchdogTimer) {
+      watchdogTimer = setInterval(() => {
+        if (!chrome.runtime?.id || !isActive) {
+          teardownOverlay();
+          return;
+        }
+        if (host.parentNode && !wrap.classList.contains('shown') && !collapseTimer) {
+          unmountOverlay();
+        }
+      }, 1500);
+    }
+  }
+
+  function disconnectKeepalive() {
+    if (watchdogTimer) {
+      clearInterval(watchdogTimer);
+      watchdogTimer = null;
+    }
+    if (keepalivePort) {
+      const p = keepalivePort;
+      keepalivePort = null;
+      try {
+        p.disconnect();
+      } catch {}
+    }
+  }
+
   function teardownOverlay() {
     isActive = false;
+    disconnectKeepalive();
     resetCueState(transCue);
     resetCueState(sourceCue);
     transLineEl.textContent = '';
@@ -305,13 +357,14 @@
     clearFadeTimers();
     unmountOverlay();
   }
+  window.__dubaiexTeardown = teardownOverlay;
 
-  function scheduleFadeOut() {
+  function scheduleFadeOut(delayMs = AUTO_HIDE_MS) {
     clearFadeTimers();
     fadeTimer = setTimeout(() => {
       fadeTimer = null;
       if (dragState) {
-        scheduleFadeOut();
+        scheduleFadeOut(delayMs);
         return;
       }
       wrap.classList.remove('shown');
@@ -321,7 +374,7 @@
           unmountOverlay();
         }
       }, 260);
-    }, AUTO_HIDE_MS);
+    }, delayMs);
   }
 
   function joinTokenWithSpacing(existing, rawIncoming) {
@@ -483,8 +536,10 @@
     return false;
   }
 
-  function hasCueContent(cue) {
-    return Boolean(cue.prevLine.trim() || cue.currLine.trim());
+  function hasCueContent(cue, now = Date.now()) {
+    const hasPrev = Boolean(cue.prevLine.trim() && (!cue.prevAt || now - cue.prevAt < PREV_LINE_EXPIRE_MS));
+    const hasCurr = Boolean(cue.currLine.trim());
+    return hasPrev || hasCurr;
   }
 
   function renderCueInto(containerEl, cue, now) {
@@ -512,14 +567,13 @@
       return;
     }
     const now = Date.now();
-    const hasContent = Boolean(hasCueContent(transCue) || (styleConfig.dualSubtitles && hasCueContent(sourceCue)));
+    const hasContent = Boolean(hasCueContent(transCue, now) || (styleConfig.dualSubtitles && hasCueContent(sourceCue, now)));
     if (!hasContent) {
       unmountOverlay();
       return;
     }
     if (!ensureMounted()) return;
     clearFadeTimers();
-    wrap.classList.add('visible');
 
     renderCueInto(transLineEl, transCue, now);
     if (styleConfig.dualSubtitles) {
@@ -528,15 +582,25 @@
       sourceLineEl.textContent = '';
     }
 
-    wrap.classList.add('shown');
+    if (!transLineEl.textContent.trim() && !sourceLineEl.textContent.trim()) {
+      unmountOverlay();
+      return;
+    }
+
+    wrap.classList.add('visible', 'shown');
     scheduleFadeOut();
   }
 
   // Drag-to-reposition support
   let dragState = null;
+  wrap.addEventListener('pointerenter', () => {
+    if (!isActive || !chrome.runtime?.id || (!transLineEl.textContent.trim() && !sourceLineEl.textContent.trim())) {
+      teardownOverlay();
+    }
+  });
   wrap.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || !isActive || !wrap.classList.contains('shown')) return;
-    if (!chrome.runtime?.id) {
+    if (!chrome.runtime?.id || (!transLineEl.textContent.trim() && !sourceLineEl.textContent.trim())) {
       teardownOverlay();
       return;
     }
@@ -601,11 +665,13 @@
 
     if (msg.type === 'SUBTITLE_SHOW') {
       isActive = true;
+      connectKeepalive();
       if (msg.style) {
         styleConfig = { ...styleConfig, ...msg.style };
       }
       applyStyles();
-      if (hasCueContent(transCue) || (styleConfig.dualSubtitles && hasCueContent(sourceCue))) {
+      const now = Date.now();
+      if (hasCueContent(transCue, now) || (styleConfig.dualSubtitles && hasCueContent(sourceCue, now))) {
         renderSubtitleText();
       } else if (msg.hintText) {
         if (ensureMounted()) {
@@ -613,7 +679,7 @@
           transLineEl.textContent = msg.hintText;
           sourceLineEl.textContent = '';
           wrap.classList.add('visible', 'shown');
-          scheduleFadeOut();
+          scheduleFadeOut(HINT_HIDE_MS);
         }
       } else {
         unmountOverlay();
@@ -627,7 +693,8 @@
         customOffset = null; // Snap back cleanly when user clicks Top/Bottom preset or Reset
       }
       applyStyles();
-      if (isActive && (hasCueContent(transCue) || (styleConfig.dualSubtitles && hasCueContent(sourceCue)))) {
+      const now = Date.now();
+      if (isActive && (hasCueContent(transCue, now) || (styleConfig.dualSubtitles && hasCueContent(sourceCue, now)))) {
         renderSubtitleText();
       }
     } else if (msg.type === 'SUBTITLE_TEXT') {
