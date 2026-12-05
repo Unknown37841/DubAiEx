@@ -1,6 +1,6 @@
 const WS_URL =
   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
-const MODEL_NAME = 'models/gemini-3.5-live-translate-preview';
+const DEFAULT_MODEL_NAME = 'models/gemini-4-live-translate';
 const TARGET_INPUT_RATE = 16000;
 const CHUNK_MS = 40; // Low-latency 40ms input packets
 const CHUNK_SAMPLES = (TARGET_INPUT_RATE * CHUNK_MS) / 1000;
@@ -554,8 +554,13 @@ function buildSetupPayload(config) {
     };
   }
 
+  const modelName =
+    config.modelName && config.modelName.trim()
+      ? config.modelName.trim()
+      : DEFAULT_MODEL_NAME;
+
   const setup = {
-    model: MODEL_NAME,
+    model: modelName,
     generationConfig,
     sessionResumption: {
       handle: sessionResumptionHandle,
@@ -989,6 +994,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (activeConfig && msg.sourceLangCode && activeConfig.sourceLangCode !== msg.sourceLangCode) {
       activeConfig.sourceLangCode = msg.sourceLangCode;
       activeConfig.sourceLangName = msg.sourceLangName || '';
+      resetStreamForConfigChange();
+    }
+  } else if (msg.type === 'OFFSCREEN_UPDATE_MODEL') {
+    if (activeConfig && msg.modelName && activeConfig.modelName !== msg.modelName) {
+      activeConfig.modelName = msg.modelName;
       resetStreamForConfigChange();
     }
   } else if (msg.type === 'OFFSCREEN_START') {

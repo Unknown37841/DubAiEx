@@ -34,6 +34,7 @@
     sourceLang: $('sourceLang'),
     targetLang: $('targetLang'),
     voiceName: $('voiceName'),
+    modelName: $('modelName'),
     previewVoiceBtn: $('previewVoiceBtn'),
     origVolume: $('origVolume'),
     origVolumeVal: $('origVolumeVal'),
@@ -81,6 +82,7 @@
     sourceLangCode: 'auto',
     targetLangCode: 'fa',
     voiceName: 'Zephyr',
+    modelName: 'models/gemini-4-live-translate',
     origVolume: 20,
     dubVolume: 100,
     dubSpeed: 1.0,
@@ -182,6 +184,7 @@
       targetLangCode: state.targetLangCode,
       targetLangName: getLangName(els.targetLang, state.targetLangCode),
       voiceName: state.voiceName,
+      modelName: state.modelName,
       origVolume: state.origVolume,
       dubVolume: state.dubVolume,
       dubSpeed: state.dubSpeed,
@@ -525,6 +528,11 @@
       chrome.runtime.sendMessage({ type: 'UPDATE_VOICE', voiceName: e.target.value });
     });
 
+    els.modelName?.addEventListener('change', (e) => {
+      saveStorage({ modelName: e.target.value });
+      chrome.runtime.sendMessage({ type: 'UPDATE_MODEL', modelName: e.target.value });
+    });
+
     els.previewVoiceBtn?.addEventListener('click', playVoicePreview);
 
     const pushMixer = () => {
@@ -654,6 +662,7 @@
       if (els.targetLang) els.targetLang.value = state.targetLangCode;
       if (els.subTargetLang) els.subTargetLang.value = state.targetLangCode;
       if (els.voiceName) els.voiceName.value = state.voiceName;
+      if (els.modelName) els.modelName.value = state.modelName;
 
       if (els.origVolume) els.origVolume.value = state.origVolume;
       if (els.origVolumeVal) els.origVolumeVal.textContent = `${state.origVolume}%`;

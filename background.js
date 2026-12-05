@@ -537,6 +537,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return false;
   }
 
+  if (msg.type === 'UPDATE_MODEL') {
+    chrome.runtime
+      .sendMessage({
+        type: 'OFFSCREEN_UPDATE_MODEL',
+        modelName: msg.modelName,
+      })
+      .catch(() => {});
+    return false;
+  }
+
   if (msg.type === 'UPDATE_VOICE') {
     chrome.runtime
       .sendMessage({
